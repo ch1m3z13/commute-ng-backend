@@ -7,6 +7,7 @@ import 'dotenv/config';
 
 import { config } from './config/index.js';
 import { initializeDatabase } from './config/database.js';
+import { seedAbujaLocations } from './services/locationSeed.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import {
   usersRouter,
@@ -15,7 +16,6 @@ import {
   notificationsRouter,
   chatRouter,
   verificationRouter,
-  authRouter,
   passwordResetRouter,
   refreshRouter,
   adminRouter,
@@ -23,18 +23,31 @@ import {
 
 const app = express();
 
+// The API is served behind nginx (which sets X-Forwarded-For). Without this,
+// express-rate-limit throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR (400) and can't
+// see individual client IPs. Trust the single immediate reverse proxy hop.
+app.set('trust proxy', 1);
+
 app.use(helmet());
 const allowedOrigins = (process.env.FRONTEND_BASE_URL || 'http://localhost:3000')
   .split(',')
-  .map(o => o.trim());
+  .map(o => o.trim())
+  .filter(Boolean);
+
+// When true (dev/LAN/multi-device testing), allow any browser origin by reflecting it
+// back, instead of only the explicit allowlist. Safe because auth is Bearer-token only
+// (Authorization header) — no cookies are used, so reflecting Origin cannot be abused.
+// Keep this OFF in production and rely on the FRONTEND_BASE_URL allowlist.
+const allowAnyOrigin = process.env.CORS_ALLOW_ANY_ORIGIN === 'true';
 
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) {
-      callback(null, true);
-    } else {
-      callback(new Error('Not allowed by CORS'));
-    }
+    // No Origin header = same-origin request via the nginx proxy, or a
+    // non-browser client (curl, server-to-server). Not CORS-restricted.
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    if (allowAnyOrigin) return callback(null, origin);
+    callback(new Error('Not allowed by CORS'));
   },
   credentials: true,
 }));
@@ -55,8 +68,6 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-app.use('/api/auth', authRouter);
-
 app.use('/api/password', passwordResetRouter);
 
 app.use('/api/refresh', refreshRouter);
@@ -72,7 +83,13 @@ app.use('/api/admin', adminRouter);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-initializeDatabase().then(() => {
+initializeDatabase().then(async () => {
+  // Seed the curated Abuja dataset (idempotent). A seed failure must not take
+  // the server down — geocoding still works via Nominatim + cache fallbacks.
+  await seedAbujaLocations().catch((err) => {
+    console.error('Failed to seed Abuja locations:', err);
+  });
+
   app.listen(config.port, () => {
     console.log(`Server running on port ${config.port} in ${config.nodeEnv} mode`);
   });

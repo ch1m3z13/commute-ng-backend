@@ -3,6 +3,27 @@ import { Notification } from '../models/types.js';
 import { randomUUID } from 'node:crypto';
 import { Response } from 'express';
 
+/**
+ * Input for `createNotification`. Ride-context fields (`rideId`, `commuteId`,
+ * `startPoint`, `destination`, `departureTime`, `actorPhoto`) are all OPTIONAL:
+ * they are coalesced to NULL when absent, so callers never need to fake empty
+ * strings for non-ride notifications (e.g. verification). This keeps the
+ * interface deep — callers describe a domain event, the module fills the gaps.
+ */
+export type CreateNotificationInput = Omit<
+  Notification,
+  | 'id' | 'read' | 'createdAt'
+  | 'rideId' | 'commuteId' | 'actorPhoto'
+  | 'startPoint' | 'destination' | 'departureTime'
+> & {
+  rideId?: string;
+  commuteId?: string;
+  actorPhoto?: string;
+  startPoint?: string;
+  destination?: string;
+  departureTime?: string;
+};
+
 function toNotification(row: Record<string, unknown>): Notification {
   const title = deriveTitle(row);
   const body = deriveBody(row);
@@ -26,6 +47,9 @@ function deriveTitle(row: Record<string, unknown>): string {
     case 'match_suggested': return 'New ride match found';
     case 'auto_accepted': return 'Ride auto-accepted';
     case 'capacity_update': return 'Ride capacity updated';
+    case 'verification_approved': return 'Identity verification approved';
+    case 'verification_rejected': return 'Identity verification rejected';
+    case 'verification_pending': return 'Verification under review';
     default: return 'Notification';
   }
 }
@@ -44,6 +68,9 @@ function deriveBody(row: Record<string, unknown>): string {
     case 'ride_completed': return route ? `${route} has been completed.` : 'Tap to view details';
     case 'ride_cancelled': return route ? `${route} has been cancelled.` : 'Tap to view details';
     case 'ride_reminder': return route ? `Reminder: ${route}${time}` : 'Tap to view details';
+    case 'verification_approved': return 'Congratulations! You now have full access to offer and join rides.';
+    case 'verification_rejected': return 'Your ID could not be verified. Please upload a clearer image to try again.';
+    case 'verification_pending': return 'Your government ID is being reviewed by the CommuteNG team.';
     default: return 'Tap to view details';
   }
 }
@@ -90,9 +117,14 @@ export class NotificationService {
     return Number(row.count);
   }
 
+  /**
+   * Create a notification for a user and push it live over SSE where connected.
+   * The single deep seam every caller crosses: describe the event, and the
+   * module derives title/body and coalesces absent ride-context to NULL.
+   */
   async createNotification(
     recipientUid: string,
-    data: Omit<Notification, 'id' | 'createdAt' | 'read'>
+    data: CreateNotificationInput
   ): Promise<Notification> {
     const id = randomUUID();
     const now = new Date().toISOString();
@@ -100,14 +132,14 @@ export class NotificationService {
       id,
       recipientUid,
       type: data.type,
-      rideId: data.rideId || null,
-      commuteId: data.commuteId || null,
+      rideId: data.rideId ?? null,
+      commuteId: data.commuteId ?? null,
       actorUid: data.actorUid,
       actorName: data.actorName,
-      actorPhoto: data.actorPhoto || null,
-      startPoint: data.startPoint || null,
-      destination: data.destination || null,
-      departureTime: data.departureTime || null,
+      actorPhoto: data.actorPhoto ?? null,
+      startPoint: data.startPoint ?? null,
+      destination: data.destination ?? null,
+      departureTime: data.departureTime ?? null,
       read: 0,
       createdAt: now,
     };
@@ -125,6 +157,27 @@ export class NotificationService {
     return notification;
   }
 
+  /**
+   * Verification-outcome helper: carries real intent (status → type mapping,
+   * system actor) that would otherwise leak into callers. No ride context.
+   */
+  async createVerificationNotification(
+    recipientUid: string,
+    actorUid: string,
+    status: 'verified' | 'rejected' | 'pending'
+  ): Promise<Notification> {
+    const typeMap: Record<'verified' | 'rejected' | 'pending', Notification['type']> = {
+      verified: 'verification_approved',
+      rejected: 'verification_rejected',
+      pending: 'verification_pending',
+    };
+    return this.createNotification(recipientUid, {
+      type: typeMap[status],
+      actorUid,
+      actorName: 'CommuteNG',
+    });
+  }
+
   async markAsRead(userId: string, notificationId: string): Promise<void> {
     await getDb().prepare('UPDATE notifications SET read = 1 WHERE id = ? AND recipientUid = ?').run(notificationId, userId);
   }
@@ -139,96 +192,6 @@ export class NotificationService {
 
   async deleteAllNotifications(userId: string): Promise<void> {
     await getDb().prepare('DELETE FROM notifications WHERE recipientUid = ?').run(userId);
-  }
-
-  async createRideRequestNotification(
-    driverUid: string,
-    passengerUid: string,
-    passengerName: string,
-    passengerPhoto: string | null,
-    rideId: string,
-    commuteId: string,
-    startPoint: string,
-    destination: string,
-    departureTime: string
-  ): Promise<Notification> {
-    return this.createNotification(driverUid, {
-      type: 'ride_request',
-      rideId,
-      commuteId,
-      actorUid: passengerUid,
-      actorName: passengerName,
-      actorPhoto: passengerPhoto ?? undefined,
-      startPoint,
-      destination,
-      departureTime,
-    });
-  }
-
-  async createRequestAcceptedNotification(
-    passengerUid: string,
-    driverUid: string,
-    driverName: string,
-    driverPhoto: string | null,
-    rideId: string,
-    startPoint: string,
-    destination: string,
-    departureTime: string
-  ): Promise<Notification> {
-    return this.createNotification(passengerUid, {
-      type: 'request_accepted',
-      rideId,
-      actorUid: driverUid,
-      actorName: driverName,
-      actorPhoto: driverPhoto ?? undefined,
-      startPoint,
-      destination,
-      departureTime,
-    });
-  }
-
-  async createRequestRejectedNotification(
-    passengerUid: string,
-    driverUid: string,
-    driverName: string,
-    driverPhoto: string | null,
-    rideId: string,
-    startPoint: string,
-    destination: string,
-    departureTime: string
-  ): Promise<Notification> {
-    return this.createNotification(passengerUid, {
-      type: 'request_rejected',
-      rideId,
-      actorUid: driverUid,
-      actorName: driverName,
-      actorPhoto: driverPhoto ?? undefined,
-      startPoint,
-      destination,
-      departureTime,
-    });
-  }
-
-  async createRideReminderNotification(
-    userUid: string,
-    commuteId: string,
-    userName: string,
-    userPhoto: string | null,
-    startPoint: string,
-    destination: string,
-    departureTime: string
-  ): Promise<Notification> {
-    return this.createNotification(userUid, {
-      type: 'ride_reminder',
-      rideId: '',
-      commuteId,
-      actorUid: userUid,
-      actorName: userName,
-      actorPhoto: userPhoto ?? undefined,
-      startPoint,
-      destination,
-      departureTime,
-    });
   }
 }
 

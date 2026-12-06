@@ -13,7 +13,7 @@ describe('POST /api/rides', () => {
 
   it('creates ride request', async () => {
     await seedUser({ uid: 'driver1', verificationStatus: 'verified', isVerified: 1 });
-    await seedUser({ uid: 'passenger1' });
+    await seedUser({ uid: 'passenger1', verificationStatus: 'verified' });
     const commuteId = await seedCommute({ id: 'c1', authorUid: 'driver1', seatsAvailable: 3 });
     const token = makeToken('passenger1');
     const res = await request(app)
@@ -42,8 +42,8 @@ describe('PATCH /api/rides/:id/accept', () => {
   });
 
   it('accepts ride as driver', async () => {
-    await seedUser({ uid: 'driver1' });
-    await seedUser({ uid: 'passenger1' });
+    await seedUser({ uid: 'driver1', verificationStatus: 'verified' });
+    await seedUser({ uid: 'passenger1', verificationStatus: 'verified' });
     const commuteId = await seedCommute({ id: 'c1', authorUid: 'driver1', seatsAvailable: 3 });
     const rideId = await seedRide({ id: 'r1', commuteId, driverUid: 'driver1', passengerUid: 'passenger1' });
     const token = makeToken('driver1');
@@ -95,7 +95,7 @@ describe('PATCH /api/rides/:id/complete', () => {
     await seedUser({ uid: 'driver1' });
     await seedUser({ uid: 'passenger1' });
     const commuteId = await seedCommute({ id: 'c1', authorUid: 'driver1' });
-    const rideId = await seedRide({ id: 'r1', commuteId, driverUid: 'driver1', passengerUid: 'passenger1' });
+    const rideId = await seedRide({ id: 'r1', commuteId, driverUid: 'driver1', passengerUid: 'passenger1', status: 'accepted' });
     const token = makeToken('driver1');
     const res = await request(app)
       .patch(`/api/rides/${rideId}/complete`)
@@ -114,7 +114,7 @@ describe('PATCH /api/rides/:id/cancel', () => {
     await seedUser({ uid: 'driver1' });
     await seedUser({ uid: 'passenger1' });
     const commuteId = await seedCommute({ id: 'c1', authorUid: 'driver1' });
-    const rideId = await seedRide({ id: 'r1', commuteId, driverUid: 'driver1', passengerUid: 'passenger1' });
+    const rideId = await seedRide({ id: 'r1', commuteId, driverUid: 'driver1', passengerUid: 'passenger1', status: 'accepted' });
     const token = makeToken('driver1');
     const res = await request(app)
       .patch(`/api/rides/${rideId}/cancel`)

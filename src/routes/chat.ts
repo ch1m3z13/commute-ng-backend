@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { AuthenticatedRequest, authenticateToken } from '../middleware/auth.js';
 import { chatService } from '../services/chatService.js';
 import { userService } from '../services/userService.js';
-import { authLimiter } from '../middleware/rateLimiter.js';
+import { chatLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
 
@@ -31,7 +31,7 @@ router.get('/:rideId', authenticateToken, async (req: AuthenticatedRequest, res:
   }
 });
 
-router.post('/:rideId', authenticateToken, authLimiter, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:rideId', authenticateToken, chatLimiter, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const canAccess = await chatService.canAccessChat(req.params.rideId, req.user!.uid);
     if (!canAccess) {

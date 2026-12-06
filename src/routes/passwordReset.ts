@@ -9,7 +9,7 @@ import {
   clearPasswordResetToken,
   resetPassword,
 } from '../services/passwordResetService.js';
-import { sendEmail } from '../services/verificationService.js';
+import { sendEmail } from '../services/emailService.js';
 import { revokeAllUserRefreshTokens } from '../services/refreshTokenService.js';
 
 const router = Router();
@@ -44,11 +44,11 @@ router.post('/forgot-password', authLimiter, async (req, res: Response) => {
     const token = await generatePasswordResetToken(user.uid);
     const resetLink = `${process.env.FRONTEND_BASE_URL || 'http://localhost:3000'}/reset-password?uid=${user.uid}&token=${token}`;
 
-    await sendEmail(
-      email,
-      'CommuteNG Password Reset',
-      `Password Reset Request\n\nClick the link below to reset your password:\n${resetLink}\n\nThis link expires in 60 minutes.`
-    );
+    await sendEmail({
+      to: email,
+      subject: 'CommuteNG Password Reset',
+      text: `Password Reset Request\n\nClick the link below to reset your password:\n${resetLink}\n\nThis link expires in 60 minutes.`,
+    });
 
     return res.json({ message: 'If an account exists, a reset link has been sent' });
   } catch (error) {

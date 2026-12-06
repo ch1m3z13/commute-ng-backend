@@ -142,8 +142,8 @@ router.get('/verifications/pending', async (_req: AuthenticatedRequest, res: Res
   try {
     const db = getDb();
     const rows = await db.prepare(`
-      SELECT uid, displayName, email, mobileNumber, nin, verificationStatus,
-             idCardUrl, idCardVerified, rejectionReason, createdAt
+      SELECT uid, displayName, email, mobileNumber, verificationStatus,
+             idCardUrl, idCardVerified, photoURL, photoVerified, rejectionReason, createdAt
       FROM users
       WHERE verificationStatus = 'pending'
       ORDER BY createdAt ASC
@@ -155,10 +155,11 @@ router.get('/verifications/pending', async (_req: AuthenticatedRequest, res: Res
         displayName: u.displayname || u.displayName,
         email: u.email,
         mobileNumber: u.mobilenumber || u.mobileNumber,
-        nin: u.nin,
         verificationStatus: u.verificationstatus || u.verificationStatus,
         idCardUrl: u.idcardurl || u.idCardUrl,
         idCardVerified: Boolean(u.idcardverified ?? u.idCardVerified),
+        photoURL: u.photourl || u.photoURL,
+        photoVerified: Boolean(u.photoverified ?? u.photoVerified),
         rejectionReason: u.rejectionreason || u.rejectionReason,
         createdAt: u.createdat || u.createdAt,
       })),

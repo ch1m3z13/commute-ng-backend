@@ -69,12 +69,13 @@ router.post('/register', authLimiter, async (req, res: Response) => {
     const passwordHash = await hashPassword(password);
     const uid = randomUUID();
     await userService.createUser(uid, { email, passwordHash });
-    await userService.setEmailVerified(uid, true);
 
+    // Email must be confirmed via OTP before the account becomes usable.
+    // The client should run the /api/verification/otp flow before onboarding.
     const token = signJwt({ uid, email });
     const refreshToken = await createRefreshToken(uid);
 
-    return res.status(201).json({ token, uid, refreshToken });
+    return res.status(201).json({ token, uid, refreshToken, emailVerificationRequired: true });
   } catch (error) {
     console.error('Error registering user:', error);
     return res.status(500).json({ error: 'Failed to register user' });
@@ -309,6 +310,41 @@ router.get('/drivers/top-rated', authenticateToken, async (req: AuthenticatedReq
   } catch (error) {
     console.error('Error fetching drivers:', error);
     return res.status(500).json({ error: 'Failed to fetch drivers' });
+  }
+});
+
+// Public profile for a driver (DriverProfileView). Only exposes the fields a
+// rider needs to vet/reach a driver — never NIN, home address, or document
+// URLs. The plain /:uid route stays self-only for privacy; this is the
+// sanctioned way to view another verified executive.
+router.get('/:uid/public', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = await userService.getUser(req.params.uid);
+    if (!user) {
+      return res.status(404).json({ error: 'Driver not found' });
+    }
+    return res.json({
+      driver: {
+        uid: user.uid,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+        email: user.email,
+        phoneNumber: user.mobileNumber ?? null,
+        rating: user.rating ?? null,
+        isVerified: Boolean(user.isVerified),
+        vehicle: user.carMake
+          ? {
+              make: user.carMake,
+              model: user.carModel ?? '',
+              year: user.carYear ? Number(user.carYear) : 0,
+              plateNumber: user.plateNumber ?? '',
+            }
+          : null,
+      },
+    });
+  } catch (error) {
+    console.error('Error fetching public driver profile:', error);
+    return res.status(500).json({ error: 'Failed to fetch driver profile' });
   }
 });
 

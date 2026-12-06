@@ -40,73 +40,52 @@ router.get('/my-suggestions', authenticateToken, async (req: AuthenticatedReques
   }
 });
 
+router.get('/activity', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const activity = await rideService.getActivityHistory(req.user!.uid);
+    return res.json({ activity });
+  } catch (error) {
+    console.error('Error fetching activity history:', error);
+    return res.status(500).json({ error: 'Failed to fetch activity history' });
+  }
+});
+
+function transitionError(error: unknown, res: Response, fallback: string) {
+  const msg = (error as { message?: string })?.message || '';
+  // Policy & capacity failures are client errors, not 500s.
+  if (msg === 'No seats available' || msg.startsWith('Cannot ')) {
+    return res.status(400).json({ error: msg });
+  }
+  if (msg.startsWith('Only ')) {
+    return res.status(403).json({ error: msg });
+  }
+  console.error(error);
+  return res.status(500).json({ error: fallback });
+}
+
 router.patch('/:id/accept-suggestion', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const ride = await rideService.getRide(req.params.id);
-    if (!ride) {
-      return res.status(404).json({ error: 'Ride not found' });
+    // Accepting a suggestion binds the acceptor to a ride partner — both sides
+    // must be vet-able.
+    const actor = await userService.getUser(req.user!.uid);
+    if (actor && !userService.isEligibleForMatching(actor)) {
+      return res.status(403).json({ error: 'Verify your identity and profile photo before accepting a ride suggestion.' });
     }
-
-    if (ride.passengerUid !== req.user!.uid) {
-      return res.status(403).json({ error: 'Only the passenger can accept suggestions' });
-    }
-
-    if (ride.status !== 'auto_suggested') {
-      return res.status(400).json({ error: 'Ride is not an auto-suggestion' });
-    }
-
-    const updatedRide = await rideService.acceptRide(req.params.id, ride.driverUid);
-    if (!updatedRide) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
-    const passenger = await userService.getUser(req.user!.uid);
-
-    await notificationService.createNotification(ride.driverUid, {
-      type: 'auto_accepted',
-      rideId: ride.id!,
-      actorUid: req.user!.uid,
-      actorName: passenger?.displayName || 'Passenger',
-      actorPhoto: passenger?.photoURL ?? undefined,
-      startPoint: ride.startPoint,
-      destination: ride.destination,
-      departureTime: ride.departureTime,
-    });
-
+    const updatedRide = await rideService.transitionRide(req.params.id, req.user!.uid, 'accept');
+    if (!updatedRide) return res.status(404).json({ error: 'Ride not found' });
     return res.json(updatedRide);
-  } catch (error: any) {
-    console.error('Error accepting suggestion:', error);
-    if (error.message && error.message.includes('No seats available')) {
-      return res.status(400).json({ error: error.message });
-    }
-    return res.status(500).json({ error: 'Failed to accept suggestion' });
+  } catch (error) {
+    return transitionError(error, res, 'Failed to accept suggestion');
   }
 });
 
 router.patch('/:id/decline-suggestion', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const ride = await rideService.getRide(req.params.id);
-    if (!ride) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
-    if (ride.passengerUid !== req.user!.uid) {
-      return res.status(403).json({ error: 'Only the passenger can decline suggestions' });
-    }
-
-    if (ride.status !== 'auto_suggested') {
-      return res.status(400).json({ error: 'Ride is not an auto-suggestion' });
-    }
-
-    const updatedRide = await rideService.cancelRide(req.params.id, req.user!.uid);
-    if (!updatedRide) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
+    const updatedRide = await rideService.transitionRide(req.params.id, req.user!.uid, 'reject');
+    if (!updatedRide) return res.status(404).json({ error: 'Ride not found' });
     return res.json(updatedRide);
   } catch (error) {
-    console.error('Error declining suggestion:', error);
-    return res.status(500).json({ error: 'Failed to decline suggestion' });
+    return transitionError(error, res, 'Failed to decline suggestion');
   }
 });
 
@@ -161,6 +140,11 @@ router.post('/', authenticateToken, async (req: AuthenticatedRequest, res: Respo
       return res.status(404).json({ error: 'User not found' });
     }
 
+    // The requesting passenger must be vet-able so the driver sees their face.
+    if (!userService.isEligibleForMatching(user)) {
+      return res.status(403).json({ error: 'Verify your identity and profile photo before requesting to join a ride.' });
+    }
+
     const ride = await rideService.requestRide(
       req.user!.uid,
       user.displayName,
@@ -181,17 +165,17 @@ router.post('/', authenticateToken, async (req: AuthenticatedRequest, res: Respo
       req.body.detourMeters,
     );
 
-    await notificationService.createRideRequestNotification(
-      commute.authorUid,
-      req.user!.uid,
-      user.displayName,
-      user.photoURL || null,
-      ride.id!,
+    await notificationService.createNotification(commute.authorUid, {
+      type: 'ride_request',
+      rideId: ride.id!,
       commuteId,
-      commute.startPoint,
-      commute.destination,
-      commute.departureTime
-    );
+      actorUid: req.user!.uid,
+      actorName: user.displayName,
+      actorPhoto: user.photoURL ?? undefined,
+      startPoint: commute.startPoint,
+      destination: commute.destination,
+      departureTime: commute.departureTime,
+    });
 
     return res.status(201).json(ride);
   } catch (error) {
@@ -202,130 +186,46 @@ router.post('/', authenticateToken, async (req: AuthenticatedRequest, res: Respo
 
 router.patch('/:id/accept', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const ride = await rideService.getRide(req.params.id);
-    if (!ride) {
-      return res.status(404).json({ error: 'Ride not found' });
+    // The driver accepting a request must be vet-able too.
+    const actor = await userService.getUser(req.user!.uid);
+    if (actor && !userService.isEligibleForMatching(actor)) {
+      return res.status(403).json({ error: 'Verify your identity and profile photo before accepting a ride request.' });
     }
-
-    if (ride.driverUid !== req.user!.uid) {
-      return res.status(403).json({ error: 'Only the driver can accept rides' });
-    }
-
-    const updatedRide = await rideService.acceptRide(req.params.id, req.user!.uid);
-    if (!updatedRide) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
-    const driver = await userService.getUser(req.user!.uid);
-
-    await notificationService.createRequestAcceptedNotification(
-      ride.passengerUid,
-      req.user!.uid,
-      driver?.displayName || 'Driver',
-      driver?.photoURL || null,
-      ride.id!,
-      ride.startPoint,
-      ride.destination,
-      ride.departureTime
-    );
-
+    const updatedRide = await rideService.transitionRide(req.params.id, req.user!.uid, 'accept');
+    if (!updatedRide) return res.status(404).json({ error: 'Ride not found' });
     return res.json(updatedRide);
-  } catch (error: any) {
-    console.error('Error accepting ride:', error);
-    if (error.message && error.message.includes('No seats available')) {
-      return res.status(400).json({ error: error.message });
-    }
-    return res.status(500).json({ error: 'Failed to accept ride' });
+  } catch (error) {
+    return transitionError(error, res, 'Failed to accept ride');
   }
 });
 
 router.patch('/:id/reject', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const ride = await rideService.getRide(req.params.id);
-    if (!ride) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
-    if (ride.driverUid !== req.user!.uid) {
-      return res.status(403).json({ error: 'Only the driver can reject rides' });
-    }
-
-    const updatedRide = await rideService.rejectRide(req.params.id, req.user!.uid);
-    if (!updatedRide) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
-    const driver = await userService.getUser(req.user!.uid);
-
-    await notificationService.createRequestRejectedNotification(
-      ride.passengerUid,
-      req.user!.uid,
-      driver?.displayName || 'Driver',
-      driver?.photoURL || null,
-      ride.id!,
-      ride.startPoint,
-      ride.destination,
-      ride.departureTime
-    );
-
+    const updatedRide = await rideService.transitionRide(req.params.id, req.user!.uid, 'reject');
+    if (!updatedRide) return res.status(404).json({ error: 'Ride not found' });
     return res.json(updatedRide);
   } catch (error) {
-    console.error('Error rejecting ride:', error);
-    return res.status(500).json({ error: 'Failed to reject ride' });
+    return transitionError(error, res, 'Failed to reject ride');
   }
 });
 
 router.patch('/:id/complete', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const ride = await rideService.completeRide(req.params.id, req.user!.uid);
-    if (!ride) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
-    const otherUid = ride.driverUid === req.user!.uid ? ride.passengerUid : ride.driverUid;
-    const actor = await userService.getUser(req.user!.uid);
-    await notificationService.createNotification(otherUid, {
-      type: 'ride_completed',
-      rideId: ride.id!,
-      actorUid: req.user!.uid,
-      actorName: actor?.displayName || 'User',
-      actorPhoto: actor?.photoURL ?? undefined,
-      startPoint: ride.startPoint,
-      destination: ride.destination,
-      departureTime: ride.departureTime,
-    });
-
-    return res.json(ride);
+    const updatedRide = await rideService.transitionRide(req.params.id, req.user!.uid, 'complete');
+    if (!updatedRide) return res.status(404).json({ error: 'Ride not found' });
+    return res.json(updatedRide);
   } catch (error) {
-    console.error('Error completing ride:', error);
-    return res.status(500).json({ error: 'Failed to complete ride' });
+    return transitionError(error, res, 'Failed to complete ride');
   }
 });
 
 router.patch('/:id/cancel', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const ride = await rideService.cancelRide(req.params.id, req.user!.uid);
-    if (!ride) {
-      return res.status(404).json({ error: 'Ride not found' });
-    }
-
-    const otherUid = ride.driverUid === req.user!.uid ? ride.passengerUid : ride.driverUid;
-    const actor = await userService.getUser(req.user!.uid);
-    await notificationService.createNotification(otherUid, {
-      type: 'ride_cancelled',
-      rideId: ride.id!,
-      actorUid: req.user!.uid,
-      actorName: actor?.displayName || 'User',
-      actorPhoto: actor?.photoURL ?? undefined,
-      startPoint: ride.startPoint,
-      destination: ride.destination,
-      departureTime: ride.departureTime,
-    });
-
-    return res.json(ride);
+    const updatedRide = await rideService.transitionRide(req.params.id, req.user!.uid, 'cancel');
+    if (!updatedRide) return res.status(404).json({ error: 'Ride not found' });
+    return res.json(updatedRide);
   } catch (error) {
-    console.error('Error cancelling ride:', error);
-    return res.status(500).json({ error: 'Failed to cancel ride' });
+    return transitionError(error, res, 'Failed to cancel ride');
   }
 });
 

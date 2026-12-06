@@ -1,8 +1,6 @@
 import bcrypt from 'bcrypt';
 import { randomBytes } from 'node:crypto';
-import { Resend } from 'resend';
 import { getDb } from '../config/database.js';
-import { config } from '../config/index.js';
 import { VerificationTier } from '../models/types.js';
 
 // ─── OTP ─────────────────────────────────────────────────────────────────────
@@ -48,47 +46,13 @@ export async function clearOtp(uid: string): Promise<void> {
   ).run({ uid });
 }
 
-// ─── NIN Validation ────────────────────────────────────────────────────────────
-
-/**
- * Nigerian NIN format validation.
- * NIN is an 11-digit number. While there's no publicly documented check digit
- * for external use, we validate:
- *   - Exactly 11 characters
- *   - All characters are digits
- *   - First digit is non-zero (structural convention)
- *
- * For full government verification, an async call to a NIN lookup API would be
- * needed — this function handles the format gate. Real NIN verification
- * (birth date, photo, biometrics) requires an authorized NIMC API integration.
- */
-export function validateNinFormat(nin: string): { valid: boolean; error?: string } {
-  if (!nin || typeof nin !== 'string') {
-    return { valid: false, error: 'NIN is required' };
-  }
-
-  const trimmed = nin.trim();
-
-  if (!/^\d{11}$/.test(trimmed)) {
-    return { valid: false, error: 'NIN must be exactly 11 digits' };
-  }
-
-  if (trimmed[0] === '0') {
-    return { valid: false, error: 'NIN format is invalid' };
-  }
-
-  return { valid: true };
-}
-
 // ─── Tier Computation ─────────────────────────────────────────────────────────
 
 export function computeTier(flags: {
   emailVerified: boolean;
-  ninVerified: boolean;
   idCardVerified: boolean;
 }): VerificationTier {
-  if (flags.emailVerified && flags.ninVerified && flags.idCardVerified) return 'full';
-  if (flags.emailVerified && flags.ninVerified) return 'standard';
+  if (flags.emailVerified && flags.idCardVerified) return 'full';
   if (flags.emailVerified) return 'basic';
   return 'basic' as VerificationTier;
 }
@@ -101,51 +65,14 @@ export function toIdCardStatus(idCardVerified: boolean, idCardUrl: string | null
   return 'not_submitted';
 }
 
-// ─── Email Delivery ───────────────────────────────────────────────────────────
-
-const resend = new Resend(config.resendApiKey);
-
-/**
- * Send an email via Resend.
- *
- * Falls back to console logging in development when RESEND_API_KEY is missing.
- */
-export async function sendEmail(to: string, subject: string, text: string, html?: string): Promise<void> {
-  if (!config.resendApiKey) {
-    console.warn('[Email] RESEND_API_KEY not configured. To: ' + to + ' | Subject: ' + subject);
-    return;
-  }
-
-  await resend.emails.send({
-    from: config.resendFrom,
-    to,
-    subject,
-    text,
-    html,
-  });
+export function toPhotoStatus(
+  photoVerified: boolean | undefined,
+  photoRejected: boolean | undefined,
+  photoURL: string | null | undefined,
+): 'not_submitted' | 'pending_review' | 'approved' | 'rejected' {
+  if (!photoURL) return 'not_submitted';
+  if (photoVerified) return 'approved';
+  if (photoRejected) return 'rejected';
+  return 'pending_review';
 }
 
-/**
- * Send a verification OTP email via Resend.
- */
-export async function sendOtpEmail(to: string, otp: string): Promise<void> {
-  await sendEmail(
-    to,
-    'CommuteNG Verification Code',
-    `Your CommuteNG verification code is: ${otp}. It expires in 10 minutes.`,
-    `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 32px;">
-        <div style="text-align: center; margin-bottom: 24px;">
-          <h1 style="font-size: 24px; font-weight: 700; color: #16a34a; margin: 0;">CommuteNG</h1>
-        </div>
-        <div style="background: #f9fafb; border-radius: 12px; padding: 24px; text-align: center; margin-bottom: 24px;">
-          <p style="font-size: 14px; color: #374151; margin: 0 0 16px;">Your verification code is:</p>
-          <p style="font-size: 32px; font-weight: 700; letter-spacing: 0.15em; color: #111827; margin: 0; font-family: monospace;">${otp}</p>
-        </div>
-        <p style="font-size: 13px; color: #6b7280; text-align: center; margin: 0;">
-          This code expires in <strong>10 minutes</strong>. If you did not request this code, you can safely ignore this email.
-        </p>
-      </div>
-    `
-  );
-}

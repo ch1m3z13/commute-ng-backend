@@ -79,6 +79,9 @@ export class MatchingService {
         AND c.startLng IS NOT NULL
         AND c.destLat IS NOT NULL
         AND c.destLng IS NOT NULL
+        AND u.verificationStatus = 'verified'
+        AND u.photoVerified = 1
+        AND u.photoURL IS NOT NULL
       ORDER BY c.createdAt DESC
     `).all(shift) as Record<string, unknown>[];
 

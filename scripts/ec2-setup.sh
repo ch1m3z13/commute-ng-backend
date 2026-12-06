@@ -1,9 +1,12 @@
 #!/bin/bash
-# One-time EC2 setup for CommuteNG deployment
-# Run this as the ubuntu user on the EC2 instance
+# Setup CommuteNG deployment on a Docker-capable Linux host.
+#
+# NOTE: The original AWS EC2 instance was retired and the production host is
+# currently undecided. This script is now a GENERIC booster for any host that
+# has Docker + git. Run as the deploy user (e.g. ubuntu) on the target host.
 set -e
 
-DEPLOY_DIR="/home/ubuntu/commute-ng"
+DEPLOY_DIR="/home/$(whoami)/commute-ng"
 
 echo "=== Setting up CommuteNG deployment ==="
 
@@ -12,7 +15,7 @@ if ! command -v docker &> /dev/null; then
     echo "--- Installing Docker ---"
     sudo apt-get update
     sudo apt-get install -y docker.io docker-compose-plugin
-    sudo usermod -aG docker ubuntu
+    sudo usermod -aG docker "$(whoami)"
     echo "Docker installed. You may need to log out and back in for group changes."
 fi
 
@@ -20,15 +23,10 @@ fi
 mkdir -p "$DEPLOY_DIR"
 cd "$DEPLOY_DIR"
 
-# Clone both repos
+# Clone the backend repo (docker-compose.prod.yml ships with it)
 if [ ! -d "commute-ng-backend" ]; then
     echo "--- Cloning backend ---"
     git clone https://github.com/ch1m3z13/commute-ng-backend.git
-fi
-
-if [ ! -d "commute-ng-frontend" ]; then
-    echo "--- Cloning frontend ---"
-    git clone https://github.com/ch1m3z13/commute-ng-frontend.git
 fi
 
 # Copy docker-compose.prod.yml from backend repo
@@ -45,16 +43,17 @@ SUPABASE_DATABASE_URL=postgresql://commuteng:CHANGE_ME@postgres:5432/commute_ng
 JWT_SECRET=CHANGE_ME_TO_A_STRONG_SECRET
 PORT=3001
 NODE_ENV=production
-FRONTEND_BASE_URL=http://YOUR_EC2_PUBLIC_IP
-OAUTH_CALLBACK_BASE_URL=http://YOUR_EC2_PUBLIC_IP
+FRONTEND_BASE_URL=http://YOUR_PUBLIC_HOST
 
-# Resend (email)
-RESEND_API_KEY=CHANGE_ME
-RESEND_FROM=noreply@yourdomain.com
-
-# Google OAuth (optional for MVP)
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
+# Outbound email via our own SMTP engine (src/services/emailService.ts).
+# Point at an SMTP transport you control (Postfix / provider relay) and
+# configure SPF/DKIM/DMARC so donotreply@ lands in inboxes.
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=
+SMTP_PASS=
+SMTP_FROM=donotreply@commuteng.com
 
 # PostgreSQL (must match docker-compose.prod.yml)
 POSTGRES_PASSWORD=commuteng_prod
@@ -76,10 +75,10 @@ docker compose ps
 
 echo ""
 echo "=== Setup complete ==="
-echo "Backend: http://YOUR_EC2_IP:3001"
-echo "Frontend: http://YOUR_EC2_IP"
+echo "Backend: http://YOUR_PUBLIC_HOST:3001"
+echo "Frontend: http://YOUR_PUBLIC_HOST"
 echo ""
 echo "Next steps:"
 echo "1. Edit commute-ng-backend/.env with your actual secrets"
 echo "2. Run: docker compose down && docker compose up -d"
-echo "3. Open port 80 and 3001 in AWS security group if not already open"
+echo "3. Open ports 80 and 3001 in your host firewall / security group"

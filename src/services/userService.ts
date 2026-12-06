@@ -8,6 +8,9 @@ function toUserProfile(row: Record<string, unknown>): UserProfile {
   return {
     ...row,
     isVerified: Boolean(row.isVerified),
+    photoVerified: Boolean(row.photoVerified),
+    photoRejected: Boolean(row.photoRejected),
+    photoReviewedAt: row.photoReviewedAt != null ? String(row.photoReviewedAt) : undefined,
     homeLat: row.homeLat != null ? Number(row.homeLat) : undefined,
     homeLng: row.homeLng != null ? Number(row.homeLng) : undefined,
     officeLat: row.officeLat != null ? Number(row.officeLat) : undefined,
@@ -33,12 +36,6 @@ export class UserService {
     return toUserProfile(row);
   }
 
-  async getUserByProvider(provider: string, providerId: string): Promise<UserProfile | null> {
-    const row = await getDb().prepare('SELECT * FROM users WHERE provider = ? AND providerId = ?').get(provider, providerId) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    return toUserProfile(row);
-  }
-
   async createUser(userId: string, data: Partial<UserProfile> & { passwordHash?: string }): Promise<UserProfile> {
     const now = new Date().toISOString();
     const userData = {
@@ -60,8 +57,6 @@ export class UserService {
       carModel: data.carModel || null,
       carYear: data.carYear || null,
       plateNumber: data.plateNumber || null,
-      provider: data.provider || null,
-      providerId: data.providerId || null,
       passwordHash: data.passwordHash || null,
       homeAddress: data.homeAddress || null,
       homeLat: data.homeLat ?? null,
@@ -87,7 +82,7 @@ export class UserService {
       'displayName', 'mobileNumber', 'nin', 'company', 'photoURL',
       'verificationStatus', 'employmentLetterUrl', 'idCardUrl', 'payStubUrl',
       'carMake', 'carModel', 'carYear', 'plateNumber',
-      'provider', 'providerId', 'passwordHash',
+      'passwordHash',
       'homeAddress', 'homeLat', 'homeLng', 'officeAddress', 'officeLat', 'officeLng',
       'matchingPreferences', 'emailVerified', 'phoneVerified', 'ninVerified',
       'idCardVerified', 'rejectionReason', 'otpCode', 'otpExpiresAt',
@@ -254,14 +249,44 @@ export class UserService {
       .run({ v: verified ? 1 : 0, now: new Date().toISOString(), uid: userId });
   }
 
-  async setNinVerified(userId: string, verified: boolean): Promise<void> {
-    await getDb().prepare('UPDATE users SET ninVerified = @v, updatedAt = @now WHERE uid = @uid')
-      .run({ v: verified ? 1 : 0, now: new Date().toISOString(), uid: userId });
-  }
-
   async setIdCardVerified(userId: string, verified: boolean): Promise<void> {
     await getDb().prepare('UPDATE users SET idCardVerified = @v, updatedAt = @now WHERE uid = @uid')
       .run({ v: verified ? 1 : 0, now: new Date().toISOString(), uid: userId });
+  }
+
+  // ─── Profile photo (headshot) ────────────────────────────────────────────
+
+  async setPhotoUrl(userId: string, url: string): Promise<void> {
+    await getDb().prepare('UPDATE users SET photoURL = @url, updatedAt = @now WHERE uid = @uid')
+      .run({ url, now: new Date().toISOString(), uid: userId });
+  }
+
+  // Reset review flags when a (re)uploaded headshot is awaiting review.
+  async beginPhotoReview(userId: string): Promise<void> {
+    await getDb().prepare(
+      'UPDATE users SET photoVerified = 0, photoRejected = 0, photoReviewedAt = NULL, updatedAt = @now WHERE uid = @uid'
+    ).run({ now: new Date().toISOString(), uid: userId });
+  }
+
+  async setPhotoVerified(userId: string, verified: boolean): Promise<void> {
+    await getDb().prepare(
+      'UPDATE users SET photoVerified = @v, photoRejected = 0, photoReviewedAt = @now, updatedAt = @now WHERE uid = @uid'
+    ).run({ v: verified ? 1 : 0, now: new Date().toISOString(), uid: userId });
+  }
+
+  async setPhotoRejected(userId: string): Promise<void> {
+    await getDb().prepare(
+      'UPDATE users SET photoVerified = 0, photoRejected = 1, photoReviewedAt = @now, updatedAt = @now WHERE uid = @uid'
+    ).run({ now: new Date().toISOString(), uid: userId });
+  }
+
+  /** True when the user may participate in transactions (verified ID + approved headshot on file). */
+  isEligibleForMatching(user: UserProfile): boolean {
+    return (
+      user.verificationStatus === 'verified' &&
+      Boolean(user.photoVerified) &&
+      Boolean(user.photoURL)
+    );
   }
 
   async setRejectionReason(userId: string, reason: string | null): Promise<void> {

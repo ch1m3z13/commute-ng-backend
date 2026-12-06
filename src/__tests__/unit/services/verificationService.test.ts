@@ -1,47 +1,17 @@
 import { describe, it, expect } from 'vitest';
-import { validateNinFormat, computeTier, toIdCardStatus } from '../../../services/verificationService.js';
-
-describe('validateNinFormat', () => {
-  it('returns valid for 11-digit string starting with non-zero', () => {
-    expect(validateNinFormat('12345678901')).toEqual({ valid: true });
-  });
-
-  it('returns invalid for empty string', () => {
-    expect(validateNinFormat('')).toEqual({ valid: false, error: 'NIN is required' });
-  });
-
-  it('returns invalid for non-11-digit string', () => {
-    expect(validateNinFormat('12345')).toEqual({ valid: false, error: 'NIN must be exactly 11 digits' });
-  });
-
-  it('returns invalid for string starting with 0', () => {
-    expect(validateNinFormat('01234567890')).toEqual({ valid: false, error: 'NIN format is invalid' });
-  });
-
-  it('returns invalid for non-numeric string', () => {
-    expect(validateNinFormat('abcdefghijk')).toEqual({ valid: false, error: 'NIN must be exactly 11 digits' });
-  });
-
-  it('trims whitespace before validation', () => {
-    expect(validateNinFormat('  12345678901  ')).toEqual({ valid: true });
-  });
-});
+import { computeTier, toIdCardStatus } from '../../../services/verificationService.js';
 
 describe('computeTier', () => {
   it('returns basic when no flags set', () => {
-    expect(computeTier({ emailVerified: false, ninVerified: false, idCardVerified: false })).toBe('basic');
+    expect(computeTier({ emailVerified: false, idCardVerified: false })).toBe('basic');
   });
 
   it('returns basic when only emailVerified', () => {
-    expect(computeTier({ emailVerified: true, ninVerified: false, idCardVerified: false })).toBe('basic');
+    expect(computeTier({ emailVerified: true, idCardVerified: false })).toBe('basic');
   });
 
-  it('returns standard when emailVerified + ninVerified', () => {
-    expect(computeTier({ emailVerified: true, ninVerified: true, idCardVerified: false })).toBe('standard');
-  });
-
-  it('returns full when all three flags set', () => {
-    expect(computeTier({ emailVerified: true, ninVerified: true, idCardVerified: true })).toBe('full');
+  it('returns full when emailVerified + idCardVerified', () => {
+    expect(computeTier({ emailVerified: true, idCardVerified: true })).toBe('full');
   });
 });
 

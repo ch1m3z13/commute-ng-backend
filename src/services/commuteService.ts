@@ -4,6 +4,7 @@ import { userService } from './userService.js';
 import { geocodingService } from './geocodingService.js';
 import { matchingService } from './matchingService.js';
 import { notificationService } from './notificationService.js';
+import { rideService } from './rideService.js';
 import { randomUUID } from 'node:crypto';
 
 function toCommute(row: Record<string, unknown>): Commute {
@@ -80,7 +81,7 @@ export class CommuteService {
     let startLat: number | undefined, startLng: number | undefined;
     let destLat: number | undefined, destLng: number | undefined;
 
-    if (data.startLat !== undefined && data.startLng !== undefined) {
+    if (data.startLat != null && data.startLng != null) {
       startLat = data.startLat;
       startLng = data.startLng;
     } else {
@@ -89,7 +90,7 @@ export class CommuteService {
       startLng = startGeo.lng;
     }
 
-    if (data.destLat !== undefined && data.destLng !== undefined) {
+    if (data.destLat != null && data.destLng != null) {
       destLat = data.destLat;
       destLng = data.destLng;
     } else {
@@ -152,34 +153,23 @@ export class CommuteService {
       for (const match of matches.slice(0, 5)) { // top 5 matches
         const rider = match.commute;
         // Create auto_suggested ride
-        const rideId = randomUUID();
-        await getDb().prepare(`
-          INSERT INTO rides (id, commuteId, driverUid, passengerUid, passengerName, startPoint, destination, departureTime, seatsAvailable, carMake, carModel, carYear, plateNumber, status, matchScore, detourMeters, createdAt, updatedAt)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto_suggested', ?, ?, ?, ?)
-        `).run(
-          rideId,
-          commute.id,
-          authorUid,
-          rider.authorUid,
-          null, // passengerName filled later
-          rider.startPoint,
-          rider.destination,
-          commute.departureTime,
-          commute.seatsAvailable,
-          commute.carMake,
-          commute.carModel,
-          commute.carYear,
-          commute.plateNumber,
-          match.matchScore,
-          match.totalDetourMeters,
-          now,
-          now
-        );
+        const suggested = await rideService.createSuggestion({
+          commuteId: commute.id!,
+          driverUid: authorUid,
+          passengerUid: rider.authorUid,
+          startPoint: rider.startPoint,
+          destination: rider.destination,
+          departureTime: commute.departureTime,
+          seatsAvailable: commute.seatsAvailable,
+          vehicle: { carMake: commute.carMake, carModel: commute.carModel, carYear: commute.carYear, plateNumber: commute.plateNumber },
+          matchScore: match.matchScore,
+          detourMeters: match.totalDetourMeters,
+        });
 
         // Notify driver
         await notificationService.createNotification(authorUid, {
           type: 'match_suggested',
-          rideId,
+          rideId: suggested.id!,
           commuteId: commute.id,
           actorUid: rider.authorUid,
           actorName: 'A rider',
@@ -196,34 +186,24 @@ export class CommuteService {
       const user = await userService.getUser(authorUid);
       for (const match of matches.slice(0, 5)) {
         const driver = match.commute;
-        const rideId = randomUUID();
-        await getDb().prepare(`
-          INSERT INTO rides (id, commuteId, driverUid, passengerUid, passengerName, startPoint, destination, departureTime, seatsAvailable, carMake, carModel, carYear, plateNumber, status, matchScore, detourMeters, createdAt, updatedAt)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto_suggested', ?, ?, ?, ?)
-        `).run(
-          rideId,
-          driver.id,
-          driver.authorUid,
-          authorUid,
-          user?.displayName || null,
-          commute.startPoint,
-          commute.destination,
-          driver.departureTime,
-          driver.seatsAvailable,
-          driver.carMake,
-          driver.carModel,
-          driver.carYear,
-          driver.plateNumber,
-          match.matchScore,
-          match.totalDetourMeters,
-          now,
-          now
-        );
+        const suggested = await rideService.createSuggestion({
+          commuteId: commute.id!,
+          driverUid: driver.authorUid,
+          passengerUid: authorUid,
+          passengerName: user?.displayName || undefined,
+          startPoint: commute.startPoint,
+          destination: commute.destination,
+          departureTime: driver.departureTime,
+          seatsAvailable: driver.seatsAvailable,
+          vehicle: { carMake: driver.carMake, carModel: driver.carModel, carYear: driver.carYear, plateNumber: driver.plateNumber },
+          matchScore: match.matchScore,
+          detourMeters: match.totalDetourMeters,
+        });
 
         // Notify rider
         await notificationService.createNotification(authorUid, {
           type: 'match_suggested',
-          rideId,
+          rideId: suggested.id!,
           commuteId: commute.id,
           actorUid: driver.authorUid,
           actorName: 'A driver',

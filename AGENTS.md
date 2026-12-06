@@ -22,7 +22,7 @@ Express.js API backend for CommuteNG.
 - `src/middleware/auth.ts` — `authenticateToken` (JWT Bearer), `optionalAuth`.
 - `src/middleware/errorHandler.ts` — Global error formatting.
 - `src/config/database.ts` — PostgreSQL pool init, schema creation, migrations.
-- `src/config/index.ts` — Env var loading (`SUPABASE_DATABASE_URL`, `JWT_SECRET`, OAuth creds).
+- `src/config/index.ts` — Env var loading (`SUPABASE_DATABASE_URL`, `JWT_SECRET`, SMTP settings).
 - `src/config/auth.ts` — JWT sign/verify helpers.
 
 ## Patterns
@@ -35,12 +35,10 @@ Express.js API backend for CommuteNG.
 Copy `.env.example` to `.env`. Required:
 - `SUPABASE_DATABASE_URL` — PostgreSQL connection string
 - `JWT_SECRET` — token signing key
-- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` — email provider (Mailtrap for dev)
-- `FRONTEND_BASE_URL` — for OAuth callback redirects
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` — outbound email via our own SMTP engine (`src/services/emailService.ts`). Leave `SMTP_HOST` empty in dev to use the `_debug_otp` fallback.
+- `FRONTEND_BASE_URL` — for password-reset links
 
 ## Common Pitfalls
 - **Database:** This is PostgreSQL, not SQLite. The `pg` Pool is async — all DB calls are `await`.
 - **Schema migrations:** Inline `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` in `database.ts` — additive only.
-- **Admin script bug:** `scripts/admin-verify.ts` uses SQLite datetime syntax (`datetime('now')`) but the database is PostgreSQL. This script will fail at runtime.
 - **Security:** `.env` contains real credentials. Never commit secrets. `.env` is excluded via `.gitignore` at both root and backend level.

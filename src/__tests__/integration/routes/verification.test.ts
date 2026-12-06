@@ -22,32 +22,6 @@ describe('GET /api/verification/status', () => {
   });
 });
 
-describe('POST /api/verification/nin/validate', () => {
-  beforeEach(async () => {
-    await resetDatabase();
-  });
-
-  it('validates and stores NIN', async () => {
-    await seedUser({ uid: 'u1' });
-    const token = makeToken('u1');
-    const res = await request(app)
-      .post('/api/verification/nin/validate')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ nin: '12345678901' });
-    expect(res.status).toBe(200);
-  });
-
-  it('returns 400 for invalid format', async () => {
-    await seedUser({ uid: 'u1' });
-    const token = makeToken('u1');
-    const res = await request(app)
-      .post('/api/verification/nin/validate')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ nin: '12345' });
-    expect(res.status).toBe(400);
-  });
-});
-
 describe('POST /api/verification/otp/send', () => {
   beforeEach(async () => {
     await resetDatabase();

@@ -1,9 +1,10 @@
-export type VerificationTier = 'basic' | 'standard' | 'full';
+export type VerificationTier = 'basic' | 'full';
+
+export type PhotoStatus = 'not_submitted' | 'pending_review' | 'approved' | 'rejected';
 
 export interface VerificationStatus {
   tier: VerificationTier;
   emailVerified: boolean;
-  ninVerified: boolean;
   idCardVerified: boolean;
   idCardStatus: 'not_submitted' | 'pending_review' | 'approved' | 'rejected';
   rejectionReason?: string;
@@ -30,13 +31,14 @@ export interface UserProfile {
   phoneVerified?: boolean | number;
   ninVerified?: boolean | number;
   idCardVerified?: boolean | number;
+  photoVerified?: boolean | number;
+  photoRejected?: boolean | number;
+  photoReviewedAt?: string | null;
   rejectionReason?: string;
   carMake?: string;
   carModel?: string;
   carYear?: string;
   plateNumber?: string;
-  provider?: 'google';
-  providerId?: string;
   passwordHash?: string;
   homeAddress?: string;
   homeLat?: number;
@@ -117,6 +119,29 @@ export interface Ride {
   updatedAt?: string;
 }
 
+export type ActivityKind = 'commute' | 'ride';
+export type ActivityRole = 'driver' | 'passenger' | 'owner';
+
+export interface ActivityItem {
+  id: string;
+  kind: ActivityKind;
+  role: ActivityRole;
+  startPoint: string;
+  destination: string;
+  departureTime: string;
+  status: string;
+  carMake?: string;
+  carModel?: string;
+  carYear?: string;
+  plateNumber?: string;
+  matchScore?: number;
+  detourMeters?: number;
+  counterpartyName?: string;
+  counterpartyPhoto?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface MatchResult {
   commute: Commute;
   matchScore: number;
@@ -129,7 +154,7 @@ export interface MatchResult {
 
 export interface Notification {
   id?: string;
-  type: 'ride_request' | 'request_accepted' | 'request_rejected' | 'ride_reminder' | 'match_suggested' | 'auto_accepted' | 'capacity_update' | 'ride_completed' | 'ride_cancelled';
+  type: 'ride_request' | 'request_accepted' | 'request_rejected' | 'ride_reminder' | 'match_suggested' | 'auto_accepted' | 'capacity_update' | 'ride_completed' | 'ride_cancelled' | 'verification_approved' | 'verification_rejected' | 'verification_pending' ;
   rideId: string;
   commuteId?: string;
   actorUid: string;

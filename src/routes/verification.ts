@@ -5,11 +5,12 @@ import {
   generateAndStoreOtp,
   verifyOtp,
   clearOtp,
-  validateNinFormat,
   computeTier,
   toIdCardStatus,
-  sendOtpEmail,
+  toPhotoStatus,
 } from '../services/verificationService.js';
+import { sendOtpEmail } from '../services/emailService.js';
+import { notificationService } from '../services/notificationService.js';
 import { z } from 'zod';
 import { strictAuthLimiter, authLimiter } from '../middleware/rateLimiter.js';
 import multer from 'multer';
@@ -40,10 +41,6 @@ const verifyOtpSchema = z.object({
   code: z.string().length(6, 'OTP must be 6 digits'),
 });
 
-const validateNinSchema = z.object({
-  nin: z.string().min(1),
-});
-
 // ─── GET /api/verification/status ─────────────────────────────────────────────
 // Returns the user's current verification tier and step-by-step flags.
 
@@ -55,7 +52,6 @@ router.get('/status', authenticateToken, async (req: AuthenticatedRequest, res: 
     }
 
     const emailVerified = Boolean(user.emailVerified);
-    const ninVerified  = Boolean(user.ninVerified);
     const idCardVerified = Boolean(user.idCardVerified);
     const idCardStatus = toIdCardStatus(
       idCardVerified,
@@ -63,14 +59,23 @@ router.get('/status', authenticateToken, async (req: AuthenticatedRequest, res: 
       user.verificationStatus ?? 'unverified',
     );
 
-    const tier = computeTier({ emailVerified, ninVerified, idCardVerified });
+    const tier = computeTier({ emailVerified, idCardVerified });
+
+    const photoVerified = Boolean(user.photoVerified);
+    const photoStatus = toPhotoStatus(
+      photoVerified,
+      Boolean(user.photoRejected),
+      user.photoURL ?? null,
+    );
 
     return res.json({
       tier,
       emailVerified,
-      ninVerified,
       idCardVerified,
       idCardStatus,
+      photoVerified,
+      photoStatus,
+      photoReviewedAt: user.photoReviewedAt ?? undefined,
       rejectionReason: user.rejectionReason ?? undefined,
       isVerified: idCardVerified,
       verificationStatus: user.verificationStatus ?? 'unverified',
@@ -134,32 +139,6 @@ router.post('/otp/verify', authenticateToken, strictAuthLimiter, async (req: Aut
   }
 });
 
-// ─── POST /api/verification/nin/validate ──────────────────────────────────────
-// Validates NIN format. On success, marks ninVerified = 1.
-
-router.post('/nin/validate', authenticateToken, authLimiter, async (req: AuthenticatedRequest, res: Response) => {
-  try {
-    const parsed = validateNinSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid input', details: parsed.error.errors });
-    }
-
-    const { nin } = parsed.data;
-    const check = validateNinFormat(nin);
-    if (!check.valid) {
-      return res.status(400).json({ error: check.error });
-    }
-
-    await userService.setNinVerified(req.user!.uid, true);
-    await userService.updateUser(req.user!.uid, { nin });
-
-    return res.json({ message: 'NIN validated', ninVerified: true });
-  } catch (error) {
-    console.error('Error validating NIN:', error);
-    return res.status(500).json({ error: 'Failed to validate NIN' });
-  }
-});
-
 // ─── POST /api/verification/id-card/submit ────────────────────────────────────
 // Uploads a government ID card image for admin review. Sets status to 'pending'.
 
@@ -182,6 +161,33 @@ router.post('/id-card/submit', authenticateToken, authLimiter, upload.single('id
   } catch (error) {
     console.error('Error submitting ID card:', error);
     return res.status(500).json({ error: 'Failed to submit ID card' });
+  }
+});
+
+// ─── POST /api/verification/headshot ─────────────────────────────────────────
+// Uploads the user's profile headshot (the single photo shown on their profile).
+// Stored in photoURL. Reviewed by admin alongside the ID card. This is the only
+// image-of-the-user we collect — the ID card is a separate document upload.
+
+router.post('/headshot', authenticateToken, authLimiter, upload.single('headshot'), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const file = req.file;
+    if (!file) {
+      return res.status(400).json({ error: 'A profile photo is required. Upload a JPEG, PNG, or WebP image (max 5MB) of your face.' });
+    }
+
+    const photoURL = `/uploads/${file.filename}`;
+    await userService.setPhotoUrl(req.user!.uid, photoURL);
+    await userService.beginPhotoReview(req.user!.uid);
+
+    return res.json({
+      message: 'Profile photo submitted for review',
+      photoStatus: 'pending_review',
+      photoURL,
+    });
+  } catch (error) {
+    console.error('Error submitting profile photo:', error);
+    return res.status(500).json({ error: 'Failed to submit profile photo' });
   }
 });
 
@@ -239,15 +245,31 @@ router.patch('/admin/:uid', authenticateToken, async (req: AuthenticatedRequest,
     }
 
     if (status === 'verified') {
+      // Only ever certify someone fully if we can also see their face: this
+      // makes the headshot part of the verified identity, not an afterthought.
+      if (!targetUser.photoURL) {
+        return res.status(400).json({ error: 'Cannot verify a profile without an approved headshot. Ask the user to upload a profile photo first.' });
+      }
       await userService.setIdCardVerified(uid, true);
+      await userService.setPhotoVerified(uid, true);
       await userService.setRejectionReason(uid, null);
       await userService.updateVerificationStatus(uid, 'verified');
     } else if (status === 'rejected') {
       await userService.setIdCardVerified(uid, false);
+      await userService.setPhotoVerified(uid, false);
       await userService.setRejectionReason(uid, rejectionReason ?? 'Your ID card could not be verified. Please submit a clearer image.');
       await userService.updateVerificationStatus(uid, 'rejected');
     } else {
       await userService.updateVerificationStatus(uid, 'pending');
+    }
+
+    // Notify the user of their verification outcome so the bell badge updates.
+    if (status === 'verified' || status === 'rejected' || status === 'pending') {
+      await notificationService.createVerificationNotification(
+        uid,
+        req.user!.uid,
+        status
+      ).catch(err => console.error('[Notification] Failed to notify verification:', err.message));
     }
 
     const updated = await userService.getUser(uid);

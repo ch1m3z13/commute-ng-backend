@@ -29,6 +29,7 @@ interface SeedUser {
   officeLat?: number;
   officeLng?: number;
   photoURL?: string;
+  photoVerified?: number;
 }
 
 const TEST_USERS: SeedUser[] = [
@@ -364,8 +365,8 @@ async function seed() {
           carMake, carModel, carYear, plateNumber,
           passwordHash,
           homeAddress, homeLat, homeLng, officeAddress, officeLat, officeLng,
-          createdAt, updatedAt)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+          createdAt, updatedAt, photoVerified)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
       `).run(
         uid,
         userData.displayName,
@@ -376,7 +377,9 @@ async function seed() {
         userData.isVerified ?? 0,
         5.0,
         userData.role || 'executive',
-        userData.photoURL || null,
+        // Verified executives get a demo headshot so they are matchable under
+        // the new both-sides photo-verification requirement.
+        userData.photoURL || (userData.verificationStatus === 'verified' ? '/uploads/seed-avatar.jpg' : null),
         userData.verificationStatus || 'unverified',
         userData.emailVerified ? 1 : 0,
         userData.ninVerified ? 1 : 0,
@@ -395,6 +398,7 @@ async function seed() {
         userData.officeLng ?? null,
         now,
         now,
+        userData.photoVerified ?? (userData.verificationStatus === 'verified' ? 1 : 0),
       );
       userUidMap[userData.email] = uid;
       console.log(`  ✓ ${userData.displayName} (${userData.email}) — role: ${userData.role}, status: ${userData.verificationStatus}`);

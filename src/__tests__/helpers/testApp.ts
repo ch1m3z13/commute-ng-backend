@@ -7,7 +7,6 @@ import {
   notificationsRouter,
   chatRouter,
   verificationRouter,
-  authRouter,
   passwordResetRouter,
   refreshRouter,
   adminRouter,
@@ -16,7 +15,6 @@ import {
 export function createTestApp() {
   const app = express();
   app.use(express.json());
-  app.use('/api/auth', authRouter);
   app.use('/api/users', usersRouter);
   app.use('/api/commutes', commutesRouter);
   app.use('/api/rides', ridesRouter);

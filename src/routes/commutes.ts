@@ -22,6 +22,24 @@ router.get('/autocomplete', authenticateToken, async (req: AuthenticatedRequest,
   }
 });
 
+// Area suggestions (by name) — for the manual-fallback picker so users can
+// choose a known Abuja area without knowing coordinates.
+router.get('/geocode/areas', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const rawLimit = Number(req.query.limit) || 8;
+    const limit = Math.max(1, Math.min(20, rawLimit));
+    if (!q) {
+      return res.status(400).json({ error: 'q parameter is required' });
+    }
+    const results = await geocodingService.suggestAreas(q, limit);
+    return res.json({ results });
+  } catch (error: any) {
+    console.error('Area suggestions error:', error);
+    return res.status(400).json({ error: error.message || 'Failed to get area suggestions' });
+  }
+});
+
 // Geocoding endpoint — convert address to lat/lng
 router.get('/geocode', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -50,11 +68,13 @@ const createCommuteSchema = z.object({
   recurring: z.boolean().optional(),
   daysOfWeek: z.array(z.string()).optional(),
   type: z.enum(['offer', 'request']).default('offer'),
-  // Optional: if client already has coordinates (e.g. from autocomplete)
-  startLat: z.number().optional(),
-  startLng: z.number().optional(),
-  destLat: z.number().optional(),
-  destLng: z.number().optional(),
+  // Optional: if client already has coordinates (e.g. from autocomplete).
+  // nullish() lets the client send literal null (field untouched) without
+  // failing validation — null coords fall back to geocoding in the service.
+  startLat: z.number().nullish(),
+  startLng: z.number().nullish(),
+  destLat: z.number().nullish(),
+  destLng: z.number().nullish(),
   pickupRadiusMeters: z.number().int().min(500).max(5000).optional(),
   timeFlexibilityMinutes: z.number().int().min(5).max(120).optional(),
 });
@@ -71,10 +91,10 @@ const updateCommuteSchema = z.object({
   shift: z.enum(['morning', 'evening']).optional(),
   recurring: z.boolean().optional(),
   daysOfWeek: z.array(z.string()).optional(),
-  startLat: z.number().optional(),
-  startLng: z.number().optional(),
-  destLat: z.number().optional(),
-  destLng: z.number().optional(),
+  startLat: z.number().nullish(),
+  startLng: z.number().nullish(),
+  destLat: z.number().nullish(),
+  destLng: z.number().nullish(),
   pickupRadiusMeters: z.number().int().min(500).max(5000).optional(),
   timeFlexibilityMinutes: z.number().int().min(5).max(120).optional(),
   status: z.enum(['active', 'completed', 'cancelled']).optional(),
@@ -109,6 +129,14 @@ router.get('/match', authenticateToken, async (req: AuthenticatedRequest, res: R
       return res.status(400).json({
         error: 'pickupLat, pickupLng, dropoffLat, dropoffLng, desiredTime, and shift are required',
       });
+    }
+
+    // Both sides of a ride must be vet-able: the passenger searching must have
+    // a verified identity and an approved headshot, otherwise a driver would be
+    // agreeing to carry a stranger whose face they have never seen.
+    const searcher = await userService.getUser(req.user!.uid);
+    if (!searcher || !userService.isEligibleForMatching(searcher)) {
+      return res.status(403).json({ error: 'Verify your email, identity, and profile photo before searching for rides.' });
     }
 
     const pLat = parseFloat(pickupLat as string);
@@ -209,8 +237,10 @@ router.get('/:id', authenticateToken, async (req: AuthenticatedRequest, res: Res
 router.post('/', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const user = await userService.getUser(req.user!.uid);
-    if (!user || user.verificationStatus !== 'verified') {
-      return res.status(403).json({ error: 'Only verified users can create commutes' });
+    // A verified identity alone is not enough — the author must also have an
+    // approved headshot so riders can see who is driving them.
+    if (!user || !userService.isEligibleForMatching(user)) {
+      return res.status(403).json({ error: 'Only verified executives with an approved profile photo can create commutes' });
     }
 
     const parsed = createCommuteSchema.safeParse(req.body);
@@ -218,7 +248,17 @@ router.post('/', authenticateToken, async (req: AuthenticatedRequest, res: Respo
       return res.status(400).json({ error: 'Invalid input', details: parsed.error.errors });
     }
 
-    const commute = await commuteService.createCommute(req.user!.uid, parsed.data);
+    // Normalise schema-safe null coords to undefined so the service falls
+    // back to geocoding. (The service already guards with `!= null`, this just
+    // keeps the TS param type coercion-free.)
+    const data = {
+      ...parsed.data,
+      startLat: parsed.data.startLat ?? undefined,
+      startLng: parsed.data.startLng ?? undefined,
+      destLat: parsed.data.destLat ?? undefined,
+      destLng: parsed.data.destLng ?? undefined,
+    };
+    const commute = await commuteService.createCommute(req.user!.uid, data);
     return res.status(201).json(commute);
   } catch (error: any) {
     console.error('Error creating commute:', error);
@@ -236,7 +276,14 @@ router.patch('/:id', authenticateToken, async (req: AuthenticatedRequest, res: R
       return res.status(400).json({ error: 'Invalid input', details: parsed.error.errors });
     }
 
-    const commute = await commuteService.updateCommute(req.params.id, req.user!.uid, parsed.data);
+    const updates = {
+      ...parsed.data,
+      startLat: parsed.data.startLat ?? undefined,
+      startLng: parsed.data.startLng ?? undefined,
+      destLat: parsed.data.destLat ?? undefined,
+      destLng: parsed.data.destLng ?? undefined,
+    };
+    const commute = await commuteService.updateCommute(req.params.id, req.user!.uid, updates);
     if (!commute) {
       return res.status(404).json({ error: 'Commute not found' });
     }
