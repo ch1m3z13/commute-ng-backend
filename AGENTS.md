@@ -40,5 +40,6 @@ Copy `.env.example` to `.env`. Required:
 
 ## Common Pitfalls
 - **Database:** This is PostgreSQL, not SQLite. The `pg` Pool is async — all DB calls are `await`.
+- **Tests:** The suite TRUNCATEs every table, so `TEST_DATABASE_URL` must be a **local** database (localhost / 127.0.0.1 / ::1). `src/__tests__/setup.ts` refuses to start against any other host — managed DBs (Tiger, Supabase) are rejected by design. Default: `postgresql://…@localhost:5433/commute_ng_test` (compose Postgres).
 - **Schema migrations:** Inline `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` in `database.ts` — additive only.
 - **Security:** `.env` contains real credentials. Never commit secrets. `.env` is excluded via `.gitignore` at both root and backend level.

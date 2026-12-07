@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { AuthenticatedRequest, authenticateToken } from '../middleware/auth.js';
-import { userService, sanitizeUser } from '../services/userService.js';
+import { userService, sanitizeUser, sanitizePublicUser } from '../services/userService.js';
 import { hashPassword, verifyPassword, signJwt } from '../config/auth.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -306,7 +306,7 @@ router.patch('/me/matching-preferences', authenticateToken, async (req: Authenti
 router.get('/drivers/top-rated', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const drivers = await userService.getVerifiedExecutives(req.user!.uid);
-    return res.json(drivers.slice(0, 10).map(sanitizeUser));
+    return res.json(drivers.slice(0, 10).map(sanitizePublicUser));
   } catch (error) {
     console.error('Error fetching drivers:', error);
     return res.status(500).json({ error: 'Failed to fetch drivers' });

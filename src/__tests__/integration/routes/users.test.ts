@@ -136,3 +136,34 @@ describe('GET /api/users/:uid', () => {
     expect(res.status).toBe(404);
   });
 });
+
+// ─── GET /api/users/drivers/top-rated ────────────────────────────────────────
+// Driver cards are shown to every signed-in user, so they must carry only the
+// public projection — never NIN, document paths, or auth material.
+
+describe('GET /api/users/drivers/top-rated', () => {
+  beforeEach(async () => {
+    await resetDatabase();
+  });
+
+  it('omits private verification and auth fields', async () => {
+    await seedUser({ uid: 'u1', verificationStatus: 'verified', isVerified: 1, role: 'executive' });
+    await seedUser({ uid: 'u2', verificationStatus: 'verified', isVerified: 1, role: 'executive' });
+
+    const res = await request(app)
+      .get('/api/users/drivers/top-rated')
+      .set('Authorization', `Bearer ${makeToken('u1')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBeGreaterThan(0);
+
+    for (const driver of res.body) {
+      expect(driver).not.toHaveProperty('idCardUrl');
+      expect(driver).not.toHaveProperty('nin');
+      expect(driver).not.toHaveProperty('passwordHash');
+      expect(driver).not.toHaveProperty('otpCode');
+      expect(driver.uid).toBeDefined();
+      expect(driver.displayName).toBeDefined();
+    }
+  });
+});

@@ -122,6 +122,9 @@ export class CommuteService {
       shift: data.shift || undefined,
       recurring: data.recurring ? 1 : 0,
       daysOfWeek: data.daysOfWeek ? JSON.stringify(data.daysOfWeek) : null,
+      // A recurring commute is matched by weekday, so it carries no date. A
+      // one-off is only valid for the date it was published for.
+      commuteDate: data.recurring ? null : (data.commuteDate ?? null),
       pickupRadiusMeters: data.pickupRadiusMeters ?? 2000,
       timeFlexibilityMinutes: data.timeFlexibilityMinutes ?? 30,
       createdAt: now,
@@ -129,8 +132,8 @@ export class CommuteService {
     };
 
     await getDb().prepare(`
-      INSERT INTO commutes (id, authorUid, startPoint, startLat, startLng, destination, destLat, destLng, departureTime, seatsAvailable, seatsRemaining, carMake, carModel, carYear, plateNumber, type, status, shift, recurring, daysOfWeek, pickupRadiusMeters, timeFlexibilityMinutes, createdAt, updatedAt)
-      VALUES (@id, @authorUid, @startPoint, @startLat, @startLng, @destination, @destLat, @destLng, @departureTime, @seatsAvailable, @seatsRemaining, @carMake, @carModel, @carYear, @plateNumber, @type, @status, @shift, @recurring, @daysOfWeek, @pickupRadiusMeters, @timeFlexibilityMinutes, @createdAt, @updatedAt)
+      INSERT INTO commutes (id, authorUid, startPoint, startLat, startLng, destination, destLat, destLng, departureTime, seatsAvailable, seatsRemaining, carMake, carModel, carYear, plateNumber, type, status, shift, recurring, daysOfWeek, commuteDate, pickupRadiusMeters, timeFlexibilityMinutes, createdAt, updatedAt)
+      VALUES (@id, @authorUid, @startPoint, @startLat, @startLng, @destination, @destLat, @destLng, @departureTime, @seatsAvailable, @seatsRemaining, @carMake, @carModel, @carYear, @plateNumber, @type, @status, @shift, @recurring, @daysOfWeek, @commuteDate, @pickupRadiusMeters, @timeFlexibilityMinutes, @createdAt, @updatedAt)
     `).run(commuteData);
 
     const commute: Commute = {
@@ -138,6 +141,7 @@ export class CommuteService {
       id,
       recurring: Boolean(commuteData.recurring),
       daysOfWeek: data.daysOfWeek,
+      commuteDate: commuteData.commuteDate,
       startLat,
       startLng,
       destLat,
@@ -266,6 +270,7 @@ export class CommuteService {
     dropoffLng: number;
     desiredTime: string;
     shift: 'morning' | 'evening';
+    date?: string;
     maxResults?: number;
   }) {
     return matchingService.findMatches(params);

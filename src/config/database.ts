@@ -56,6 +56,8 @@ const CAMEL_CASE_KEYS: Record<string, string> = {
   departuretime: 'departureTime',
   seatsavailable: 'seatsAvailable',
   seatsremaining: 'seatsRemaining',
+  commutedate: 'commuteDate',
+  daysofweek: 'daysOfWeek',
   driveruid: 'driverUid',
   passengeruid: 'passengerUid',
   passengername: 'passengerName',
@@ -155,12 +157,12 @@ export async function initializeDatabase(): Promise<void> {
   const createTableSQL = [
     `CREATE TABLE IF NOT EXISTS geocache (query TEXT PRIMARY KEY, lat DOUBLE PRECISION NOT NULL, lng DOUBLE PRECISION NOT NULL, raw_json TEXT, createdAt TIMESTAMP WITH TIME ZONE)`,
     `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, displayName TEXT NOT NULL, email TEXT UNIQUE NOT NULL, mobileNumber TEXT, nin TEXT, company TEXT, isVerified INTEGER DEFAULT 0, rating DOUBLE PRECISION DEFAULT 5.0, role TEXT DEFAULT 'executive', photoURL TEXT, verificationStatus TEXT DEFAULT 'unverified', employmentLetterUrl TEXT, idCardUrl TEXT, payStubUrl TEXT, phoneVerified INTEGER DEFAULT 0, ninVerified INTEGER DEFAULT 0, idCardVerified INTEGER DEFAULT 0, rejectionReason TEXT, otpCode TEXT, otpExpiresAt TIMESTAMP WITH TIME ZONE, carMake TEXT, carModel TEXT, carYear TEXT, plateNumber TEXT, passwordHash TEXT, provider TEXT, providerId TEXT, homeAddress TEXT, homeLat DOUBLE PRECISION, homeLng DOUBLE PRECISION, officeAddress TEXT, officeLat DOUBLE PRECISION, officeLng DOUBLE PRECISION, matchingPreferences TEXT, createdAt TIMESTAMP WITH TIME ZONE, updatedAt TIMESTAMP WITH TIME ZONE)`,
-    `CREATE TABLE IF NOT EXISTS commutes (id TEXT PRIMARY KEY, authorUid TEXT NOT NULL, authorName TEXT, authorPhoto TEXT, startPoint TEXT NOT NULL, startLat DOUBLE PRECISION, startLng DOUBLE PRECISION, destination TEXT NOT NULL, destLat DOUBLE PRECISION, destLng DOUBLE PRECISION, departureTime TEXT NOT NULL, seatsAvailable INTEGER NOT NULL, seatsRemaining INTEGER, carMake TEXT, carModel TEXT, carYear TEXT, plateNumber TEXT, type TEXT DEFAULT 'offer', status TEXT DEFAULT 'active', shift TEXT, recurring INTEGER DEFAULT 0, daysOfWeek TEXT, pickupRadiusMeters INTEGER DEFAULT 2000, timeFlexibilityMinutes INTEGER DEFAULT 30, createdAt TIMESTAMP WITH TIME ZONE, updatedAt TIMESTAMP WITH TIME ZONE)`,
+    `CREATE TABLE IF NOT EXISTS commutes (id TEXT PRIMARY KEY, authorUid TEXT NOT NULL, authorName TEXT, authorPhoto TEXT, startPoint TEXT NOT NULL, startLat DOUBLE PRECISION, startLng DOUBLE PRECISION, destination TEXT NOT NULL, destLat DOUBLE PRECISION, destLng DOUBLE PRECISION, departureTime TEXT NOT NULL, seatsAvailable INTEGER NOT NULL, seatsRemaining INTEGER, carMake TEXT, carModel TEXT, carYear TEXT, plateNumber TEXT, type TEXT DEFAULT 'offer', status TEXT DEFAULT 'active', shift TEXT, recurring INTEGER DEFAULT 0, daysOfWeek TEXT, commuteDate TEXT, pickupRadiusMeters INTEGER DEFAULT 2000, timeFlexibilityMinutes INTEGER DEFAULT 30, createdAt TIMESTAMP WITH TIME ZONE, updatedAt TIMESTAMP WITH TIME ZONE)`,
     `CREATE TABLE IF NOT EXISTS rides (id TEXT PRIMARY KEY, commuteId TEXT NOT NULL, driverUid TEXT NOT NULL, passengerUid TEXT NOT NULL, passengerName TEXT, passengerPhoto TEXT, startPoint TEXT NOT NULL, destination TEXT NOT NULL, departureTime TEXT NOT NULL, seatsAvailable INTEGER, carMake TEXT, carModel TEXT, carYear TEXT, plateNumber TEXT, status TEXT DEFAULT 'pending', matchScore DOUBLE PRECISION, detourMeters DOUBLE PRECISION, createdAt TIMESTAMP WITH TIME ZONE, updatedAt TIMESTAMP WITH TIME ZONE)`,
     `CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, recipientUid TEXT NOT NULL, type TEXT NOT NULL, rideId TEXT, commuteId TEXT, actorUid TEXT NOT NULL, actorName TEXT NOT NULL, actorPhoto TEXT, startPoint TEXT, destination TEXT, departureTime TEXT, read INTEGER DEFAULT 0, createdAt TIMESTAMP WITH TIME ZONE)`,
     `CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, rideId TEXT NOT NULL, senderUid TEXT NOT NULL, senderName TEXT NOT NULL, senderPhoto TEXT, text TEXT NOT NULL, createdAt TIMESTAMP WITH TIME ZONE)`,
     `CREATE TABLE IF NOT EXISTS refresh_tokens (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, expires_at TIMESTAMP WITH TIME ZONE NOT NULL, created_at TIMESTAMP WITH TIME ZONE NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS ride_ratings (id TEXT PRIMARY KEY, ride_id TEXT NOT NULL REFERENCES rides(id) ON DELETE CASCADE, rater_uid TEXT NOT NULL REFERENCES users(uid), rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5), comment TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL, UNIQUE(ride_id, rater_uid))`,
+    `CREATE TABLE IF NOT EXISTS ride_ratings (id TEXT PRIMARY KEY, ride_id TEXT NOT NULL REFERENCES rides(id) ON DELETE CASCADE, rater_uid TEXT NOT NULL REFERENCES users(uid), ratee_uid TEXT REFERENCES users(uid), rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5), comment TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL, UNIQUE(ride_id, rater_uid))`,
     `CREATE TABLE IF NOT EXISTS locations (id SERIAL PRIMARY KEY, displayName TEXT NOT NULL, lat DOUBLE PRECISION NOT NULL, lng DOUBLE PRECISION NOT NULL, category TEXT, createdAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP)`,
   ];
 
@@ -182,6 +184,14 @@ export async function initializeDatabase(): Promise<void> {
     'ALTER TABLE users ADD COLUMN IF NOT EXISTS emailVerified INTEGER DEFAULT 0',
     'ALTER TABLE users ADD COLUMN IF NOT EXISTS passwordResetToken TEXT',
     'ALTER TABLE users ADD COLUMN IF NOT EXISTS passwordResetExpiresAt TIMESTAMP WITH TIME ZONE',
+    // Ratings were written against a ratee_uid column the table never had, so
+    // every rate insert/read failed. Add it, backfill from the ride below, and
+    // index it for per-user averages.
+    'ALTER TABLE ride_ratings ADD COLUMN IF NOT EXISTS ratee_uid TEXT REFERENCES users(uid)',
+    'CREATE INDEX IF NOT EXISTS idx_ride_ratings_ratee ON ride_ratings(ratee_uid)',
+    // One-off commutes are dated; recurring ones are matched by weekday instead.
+    'ALTER TABLE commutes ADD COLUMN IF NOT EXISTS commuteDate TEXT',
+    'CREATE INDEX IF NOT EXISTS idx_commutes_date ON commutes(commuteDate)',
     'CREATE INDEX IF NOT EXISTS idx_refresh_tokens_uid ON refresh_tokens(uid)',
     'CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires ON refresh_tokens(expires_at)',
     'CREATE INDEX IF NOT EXISTS idx_locations_displayname ON locations(displayName)',
@@ -194,6 +204,24 @@ export async function initializeDatabase(): Promise<void> {
         console.warn('[Migration] ' + sql + ' - ' + err.message);
       }
     }
+  }
+
+  // Backfill ratee_uid on ratings written before the column existed: the ratee is
+  // whichever ride participant is not the rater. Idempotent (only NULL rows).
+  try {
+    await pool.query(`
+      UPDATE ride_ratings rr
+         SET ratee_uid = CASE
+               WHEN r.driverUid = rr.rater_uid THEN r.passengerUid
+               ELSE r.driverUid
+             END
+        FROM rides r
+       WHERE rr.ride_id = r.id
+         AND rr.ratee_uid IS NULL
+    `);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[Migration] ride_ratings ratee_uid backfill - ' + msg);
   }
 }
 

@@ -1,6 +1,10 @@
 node_modules/
 dist/
-.env
+public/
+# Every env file and backup is secret; only the templates ship.
+.env*
+!.env.example
+!.env.catalyst.example
 *.log
 .DS_Store
 uploads/

@@ -1,5 +1,6 @@
 import express from 'express';
 import { errorHandler, notFoundHandler } from '../../middleware/errorHandler.js';
+import { ensureUploadDirs, uploadDirs } from '../../services/fileStore.js';
 import {
   usersRouter,
   commutesRouter,
@@ -15,6 +16,10 @@ import {
 export function createTestApp() {
   const app = express();
   app.use(express.json());
+  // Mirror the production static mount: only the public upload class is
+  // reachable over HTTP, so the route tests prove the ID documents are not.
+  ensureUploadDirs();
+  app.use('/uploads', express.static(uploadDirs.public, { index: false, dotfiles: 'deny' }));
   app.use('/api/users', usersRouter);
   app.use('/api/commutes', commutesRouter);
   app.use('/api/rides', ridesRouter);

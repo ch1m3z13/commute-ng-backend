@@ -88,6 +88,8 @@ export interface Commute {
   shift?: 'morning' | 'evening';
   recurring?: boolean;
   daysOfWeek?: string[];
+  /** ISO date (YYYY-MM-DD) for a one-off commute; null/undefined when recurring. */
+  commuteDate?: string | null;
   pickupRadiusMeters?: number;
   timeFlexibilityMinutes?: number;
   authorRating?: number;

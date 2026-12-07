@@ -7,6 +7,11 @@ import { z } from 'zod';
 
 const router = Router();
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function isIsoDate(value: string): boolean {
+  return ISO_DATE_RE.test(value) && !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime());
+}
+
 // Autocomplete endpoint — get location suggestions
 router.get('/autocomplete', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -67,6 +72,8 @@ const createCommuteSchema = z.object({
   shift: z.enum(['morning', 'evening']).optional(),
   recurring: z.boolean().optional(),
   daysOfWeek: z.array(z.string()).optional(),
+  // ISO date a one-off commute runs on; ignored for recurring commutes.
+  commuteDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
   type: z.enum(['offer', 'request']).default('offer'),
   // Optional: if client already has coordinates (e.g. from autocomplete).
   // nullish() lets the client send literal null (field untouched) without
@@ -91,6 +98,7 @@ const updateCommuteSchema = z.object({
   shift: z.enum(['morning', 'evening']).optional(),
   recurring: z.boolean().optional(),
   daysOfWeek: z.array(z.string()).optional(),
+  commuteDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
   startLat: z.number().nullish(),
   startLng: z.number().nullish(),
   destLat: z.number().nullish(),
@@ -123,12 +131,16 @@ router.get('/', authenticateToken, async (req: AuthenticatedRequest, res: Respon
  */
 router.get('/match', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { pickupLat, pickupLng, dropoffLat, dropoffLng, desiredTime, shift } = req.query;
+    const { pickupLat, pickupLng, dropoffLat, dropoffLng, desiredTime, shift, date } = req.query;
 
     if (!pickupLat || !pickupLng || !dropoffLat || !dropoffLng || !desiredTime || !shift) {
       return res.status(400).json({
         error: 'pickupLat, pickupLng, dropoffLat, dropoffLng, desiredTime, and shift are required',
       });
+    }
+
+    if (date && !isIsoDate(date as string)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
     }
 
     // Both sides of a ride must be vet-able: the passenger searching must have
@@ -159,6 +171,7 @@ router.get('/match', authenticateToken, async (req: AuthenticatedRequest, res: R
       dropoffLng: dLng,
       desiredTime: desiredTime as string,
       shift: shift as 'morning' | 'evening',
+      date: date as string | undefined,
     });
 
     return res.json({ matches });
@@ -173,10 +186,14 @@ router.get('/match', authenticateToken, async (req: AuthenticatedRequest, res: R
  */
 router.get('/search', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { from, to, desiredTime, shift } = req.query;
+    const { from, to, desiredTime, shift, date } = req.query;
 
     if (!from || !to) {
       return res.status(400).json({ error: 'from and to query parameters are required' });
+    }
+
+    if (date && !isIsoDate(date as string)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
     }
 
     // Geocode the from/to addresses
@@ -199,6 +216,7 @@ router.get('/search', authenticateToken, async (req: AuthenticatedRequest, res: 
       dropoffLng: dLng,
       desiredTime: (desiredTime as string) || '08:00',
       shift: (shift as 'morning' | 'evening') || 'morning',
+      date: date as string | undefined,
     });
 
     return res.json({ matches });

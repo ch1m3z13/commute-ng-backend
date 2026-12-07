@@ -73,8 +73,10 @@ export class RatingService {
     }));
 
     return {
-      average: stats.average || 0,
-      count: stats.count || 0,
+      // pg returns COUNT(*) as a string (bigint) and AVG as a string for numeric;
+      // the API contract is numeric, so coerce here rather than at every caller.
+      average: Number(stats.average) || 0,
+      count: Number(stats.count) || 0,
       ratings,
     };
   }

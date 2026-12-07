@@ -15,23 +15,41 @@ import { z } from 'zod';
 import { strictAuthLimiter, authLimiter } from '../middleware/rateLimiter.js';
 import multer from 'multer';
 import path from 'node:path';
+import { uploadDirs, ensureUploadDirs, resolveIdCardPath } from '../services/fileStore.js';
 
-const storage = multer.diskStorage({
-  destination: path.join(__dirname, '..', '..', 'uploads'),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
-    cb(null, `${(req as AuthenticatedRequest).user!.uid}-${Date.now()}${ext}`);
-  },
-});
+/**
+ * Two multer instances, two storage classes.
+ *
+ *   private — government ID cards; written outside the statically served tree
+ *             and readable only through the authenticated route below.
+ *   public  — profile headshots; served at /uploads so avatars work everywhere.
+ */
+function makeStorage(kind: 'public' | 'private') {
+  return multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      ensureUploadDirs();
+      cb(null, uploadDirs[kind]);
+    },
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
+      cb(null, `${(req as AuthenticatedRequest).user!.uid}-${Date.now()}${ext}`);
+    },
+  });
+}
 
-const upload = multer({
-  storage,
-  limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-    cb(null, allowed.includes(file.mimetype));
-  },
-});
+function createUpload(kind: 'public' | 'private') {
+  return multer({
+    storage: makeStorage(kind),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+      cb(null, allowed.includes(file.mimetype));
+    },
+  });
+}
+
+const uploadIdCard = createUpload('private');
+const uploadHeadshot = createUpload('public');
 
 const router = Router();
 
@@ -142,25 +160,58 @@ router.post('/otp/verify', authenticateToken, strictAuthLimiter, async (req: Aut
 // ─── POST /api/verification/id-card/submit ────────────────────────────────────
 // Uploads a government ID card image for admin review. Sets status to 'pending'.
 
-router.post('/id-card/submit', authenticateToken, authLimiter, upload.single('idCard'), async (req: AuthenticatedRequest, res: Response) => {
+router.post('/id-card/submit', authenticateToken, authLimiter, uploadIdCard.single('idCard'), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const file = req.file;
     if (!file) {
       return res.status(400).json({ error: 'ID card image is required. Upload a JPEG, PNG, or WebP image (max 5MB).' });
     }
 
-    const idCardUrl = `/uploads/${file.filename}`;
-    await userService.updateVerificationStatus(req.user!.uid, 'pending', { idCardUrl });
+    // Store the filename, not a URL: the file lives in uploads/private and is
+    // only readable through GET /api/verification/id-card/:uid.
+    await userService.updateVerificationStatus(req.user!.uid, 'pending', { idCardUrl: file.filename });
 
     return res.json({
       message: 'ID card submitted for review',
       idCardStatus: 'pending_review',
       verificationStatus: 'pending',
-      idCardUrl,
+      hasIdCard: true,
     });
   } catch (error) {
     console.error('Error submitting ID card:', error);
     return res.status(500).json({ error: 'Failed to submit ID card' });
+  }
+});
+
+// ─── GET /api/verification/id-card/:uid ──────────────────────────────────────
+// Streams a submitted ID document to its owner or an admin. The path is
+// resolved from the stored value, so a caller cannot request an arbitrary file.
+
+router.get('/id-card/:uid', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { uid } = req.params;
+    const isSelf = req.user!.uid === uid;
+    const isAdmin = isSelf ? false : await userService.checkIsAdmin(req.user!.uid);
+
+    if (!isSelf && !isAdmin) {
+      return res.status(403).json({ error: 'Not allowed to view this document' });
+    }
+
+    const target = await userService.getUser(uid);
+    if (!target) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const filePath = resolveIdCardPath(target.idCardUrl);
+    if (!filePath) {
+      return res.status(404).json({ error: 'No ID card on file' });
+    }
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.sendFile(filePath);
+  } catch (error) {
+    console.error('Error reading ID card:', error);
+    return res.status(500).json({ error: 'Failed to read ID card' });
   }
 });
 
@@ -169,7 +220,7 @@ router.post('/id-card/submit', authenticateToken, authLimiter, upload.single('id
 // Stored in photoURL. Reviewed by admin alongside the ID card. This is the only
 // image-of-the-user we collect — the ID card is a separate document upload.
 
-router.post('/headshot', authenticateToken, authLimiter, upload.single('headshot'), async (req: AuthenticatedRequest, res: Response) => {
+router.post('/headshot', authenticateToken, authLimiter, uploadHeadshot.single('headshot'), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const file = req.file;
     if (!file) {

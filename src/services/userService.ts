@@ -23,6 +23,27 @@ export function sanitizeUser(user: UserProfile): UserProfileWithoutPassword {
   return safeUser;
 }
 
+/**
+ * Projection for users other people may see (driver cards, public profiles).
+ *
+ * sanitizeUser only strips the password hash — it would hand another user the
+ * NIN, the employment letter / pay-stub / ID-document paths, and the OTP and
+ * password-reset columns. Nothing outside the owner and an admin should ever
+ * receive those.
+ */
+export function sanitizePublicUser(user: UserProfile): Partial<UserProfile> {
+  return {
+    uid: user.uid,
+    displayName: user.displayName,
+    photoURL: user.photoURL,
+    email: user.email,
+    company: user.company,
+    rating: user.rating,
+    isVerified: Boolean(user.isVerified),
+    verificationStatus: user.verificationStatus,
+  };
+}
+
 export class UserService {
   async getUser(userId: string): Promise<UserProfile | null> {
     const row = await getDb().prepare('SELECT * FROM users WHERE uid = ?').get(userId) as Record<string, unknown> | undefined;

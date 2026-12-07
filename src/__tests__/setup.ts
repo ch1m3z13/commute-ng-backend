@@ -1,20 +1,55 @@
+import 'dotenv/config';
 import { beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 type GetDb = () => ReturnType<typeof import('../config/database.js').getDb>;
 
-// IMPORTER'S LISTENING: set the test database BEFORE any module that reads
-// process.env is executed. We must NOT statically import ../config/database.js
-// here — doing so would evaluate its `dotenv/config` + config snapshot while
-// this file is still being imported (before the assignments below run), which
-// would load the dev SUPABASE_DATABASE_URL out of .env and freeze the test run
-// against the LIVE database. Then afterAll would TRUNCATE every table in it.
-// Loading database.ts lazily inside beforeAll guarantees the env above is set
-// first (dotenv never overrides already-set vars).
+// The suite TRUNCATEs every table, so it may only ever talk to a database on
+// this machine. `import 'dotenv/config'` above makes TEST_DATABASE_URL visible
+// here without the caller exporting it, but the value is validated before
+// anything connects: a managed or remote URL aborts the run instead of being
+// wiped. dotenv never overrides a var already set, so an explicit
+// TEST_DATABASE_URL still wins over .env.
+const DEFAULT_TEST_DATABASE_URL =
+  'postgresql://commuteng:commuteng_dev@localhost:5433/commute_ng_test';
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0']);
+
+export function assertLocalTestDatabase(url: string): string {
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    throw new Error(
+      `TEST_DATABASE_URL is not a valid URL: ${url.replace(/:\/\/[^@]*@/, '://***@')}`
+    );
+  }
+
+  if (!LOOPBACK_HOSTS.has(host)) {
+    throw new Error(
+      `Refusing to run the suite against "${host}".\n` +
+      'Every test TRUNCATEs all tables, so TEST_DATABASE_URL must point at a ' +
+      'database on this machine (localhost / 127.0.0.1 / ::1).\n' +
+      'Start the compose database and point at it instead:\n' +
+      '  docker compose up -d postgres\n' +
+      '  TEST_DATABASE_URL=postgresql://commuteng:***@localhost:5433/commute_ng_test npm test'
+    );
+  }
+
+  return url;
+}
+
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-secret-for-ci';
-process.env.SUPABASE_DATABASE_URL =
-  process.env.TEST_DATABASE_URL || 'postgresql://localhost:5432/commute_ng_test';
-process.env.DATABASE_URL = process.env.SUPABASE_DATABASE_URL;
+const testDatabaseUrl = assertLocalTestDatabase(
+  process.env.TEST_DATABASE_URL || DEFAULT_TEST_DATABASE_URL,
+);
+process.env.SUPABASE_DATABASE_URL = testDatabaseUrl;
+process.env.DATABASE_URL = testDatabaseUrl;
+// Keep uploaded test fixtures out of the repo (and out of any real uploads dir).
+process.env.UPLOADS_ROOT = path.join(os.tmpdir(), 'commuteng-test-uploads');
 
 const TABLES = ['ride_ratings', 'refresh_tokens', 'chat_messages', 'notifications', 'rides', 'commutes', 'geocache', 'users'];
 
@@ -32,6 +67,7 @@ afterAll(async () => {
       await getDbRef!().prepare(`TRUNCATE TABLE ${table} CASCADE`).run();
     } catch { /* ignore */ }
   }
+  fs.rmSync(process.env.UPLOADS_ROOT!, { recursive: true, force: true });
 });
 
 export async function resetDatabase() {
@@ -72,6 +108,7 @@ export async function seedUser(overrides: Partial<{
 export async function seedCommute(overrides: Partial<{
   id: string; authorUid: string; type: string; status: string;
   shift: string; seatsAvailable: number;
+  recurring: boolean; daysOfWeek: string[] | null; commuteDate: string | null;
 }> = {}) {
   const id = overrides.id || 'test-commute-' + Math.random().toString(36).slice(2);
   const now = new Date().toISOString();
@@ -87,8 +124,8 @@ export async function seedCommute(overrides: Partial<{
     `).run(authorUid, 'Seed Driver', `seed-${authorUid}@example.com`, now, now);
   }
   await getDbRef!().prepare(`
-    INSERT INTO commutes (id, authorUid, startPoint, startLat, startLng, destination, destLat, destLng, departureTime, seatsAvailable, seatsRemaining, type, status, shift, createdAt, updatedAt)
-    VALUES (@id, @authorUid, 'Test Start', 9.0579, 7.4951, 'Test End', 9.0650, 7.4914, '08:00 AM', @seats, @seats, @type, @status, @shift, @now, @now)
+    INSERT INTO commutes (id, authorUid, startPoint, startLat, startLng, destination, destLat, destLng, departureTime, seatsAvailable, seatsRemaining, type, status, shift, recurring, daysOfWeek, commuteDate, createdAt, updatedAt)
+    VALUES (@id, @authorUid, 'Test Start', 9.0579, 7.4951, 'Test End', 9.0650, 7.4914, '08:00 AM', @seats, @seats, @type, @status, @shift, @recurring, @daysOfWeek, @commuteDate, @now, @now)
   `).run({
     id,
     authorUid,
@@ -96,6 +133,9 @@ export async function seedCommute(overrides: Partial<{
     type: overrides.type || 'offer',
     status: overrides.status || 'active',
     shift: overrides.shift || 'morning',
+    recurring: overrides.recurring ? 1 : 0,
+    daysOfWeek: overrides.daysOfWeek ? JSON.stringify(overrides.daysOfWeek) : null,
+    commuteDate: overrides.commuteDate ?? null,
     now,
   });
   return id;

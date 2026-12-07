@@ -49,6 +49,49 @@ function timeToMinutes(timeStr: string): number {
   return 0;
 }
 
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/** Lowercase weekday name for an ISO date, or null when the date is malformed. */
+export function weekdayOf(isoDate: string): string | null {
+  const parsed = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return WEEKDAYS[parsed.getUTCDay()] ?? null;
+}
+
+/**
+ * Does this commute run on the given date?
+ *
+ * Recurring commutes match their chosen weekdays (no days chosen = every day);
+ * dated one-offs match only their own date. Rows with neither are treated as
+ * always available so data written before schedules existed keeps matching.
+ */
+export function runsOn(
+  commute: { recurring?: boolean; daysOfWeek?: string[]; commuteDate?: string | null },
+  weekday: string,
+  isoDate: string,
+): boolean {
+  if (commute.recurring) {
+    const days = commute.daysOfWeek ?? [];
+    return days.length === 0 || days.includes(weekday);
+  }
+  return !commute.commuteDate || commute.commuteDate === isoDate;
+}
+
+/**
+ * Could these two schedules share a day? Used for auto-match, where neither side
+ * has a specific search date. Unknown schedules are treated as compatible.
+ */
+export function schedulesOverlap(
+  a: { daysOfWeek?: string[]; commuteDate?: string | null },
+  b: { daysOfWeek?: string[]; commuteDate?: string | null },
+): boolean {
+  if (a.commuteDate && b.commuteDate) return a.commuteDate === b.commuteDate;
+  const aDays = a.daysOfWeek ?? [];
+  const bDays = b.daysOfWeek ?? [];
+  if (aDays.length > 0 && bDays.length > 0) return aDays.some(day => bDays.includes(day));
+  return true;
+}
+
 export class MatchingService {
   /**
    * Find matching commutes for a rider's request.
@@ -61,11 +104,14 @@ export class MatchingService {
     dropoffLng: number;
     desiredTime: string;
     shift: 'morning' | 'evening';
+    /** ISO date (YYYY-MM-DD) the rider wants to travel; schedules are filtered by it. */
+    date?: string;
     maxResults?: number;
   }): Promise<MatchResult[]> {
-    const { pickupLat, pickupLng, dropoffLat, dropoffLng, desiredTime, shift, maxResults = 20 } = params;
+    const { pickupLat, pickupLng, dropoffLat, dropoffLng, desiredTime, shift, date, maxResults = 20 } = params;
 
     const desiredMinutes = timeToMinutes(desiredTime);
+    const weekday = date ? weekdayOf(date) : null;
 
     // Fetch all active offer commutes that have coordinates, joined with user rating
     const rows = await getDb().prepare(`
@@ -92,6 +138,11 @@ export class MatchingService {
       // Skip if no seats remaining
       const seatsRemaining = commute.seatsRemaining ?? commute.seatsAvailable;
       if (seatsRemaining <= 0) continue;
+
+      // Schedule: a recurring commute only runs on its chosen weekdays, a dated
+      // one-off only on its date. Rows with neither are treated as always
+      // available so data created before schedules existed keeps matching.
+      if (weekday && !runsOn(commute, weekday, date!)) continue;
 
       // Time-window filtering: driver departure must be within flexibility window
       const driverMinutes = timeToMinutes(commute.departureTime);
@@ -188,6 +239,8 @@ export class MatchingService {
 
     for (const rider of riderRequests) {
       if (!rider.startLat || !rider.startLng || !rider.destLat || !rider.destLng) continue;
+      // A weekday-only driver should not be offered a rider who travels on other days.
+      if (!schedulesOverlap(commute, rider)) continue;
 
       const radius = commute.pickupRadiusMeters ?? 2000;
 
@@ -258,6 +311,7 @@ export class MatchingService {
     for (const driver of driverOffers) {
       if (driver.authorUid === request.authorUid) continue; // skip own
       if (!driver.startLat || !driver.startLng || !driver.destLat || !driver.destLng) continue;
+      if (!schedulesOverlap(driver, request)) continue;
 
       const seatsRemaining = driver.seatsRemaining ?? driver.seatsAvailable;
       if (seatsRemaining <= 0) continue;

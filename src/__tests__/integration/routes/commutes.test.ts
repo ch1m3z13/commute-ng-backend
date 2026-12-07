@@ -124,3 +124,57 @@ describe('DELETE /api/commutes/:id', () => {
     expect(res.status).toBe(403);
   });
 });
+
+// ─── GET /api/commutes/match?date=… ───────────────────────────────────────────
+// The route must pass the travel date through to schedule filtering and reject
+// malformed dates instead of silently ignoring them.
+
+describe('GET /api/commutes/match with a travel date', () => {
+  beforeEach(async () => {
+    await resetDatabase();
+  });
+
+  const baseQuery = (date?: string) => {
+    const qs = new URLSearchParams({
+      pickupLat: '9.0579',
+      pickupLng: '7.4951',
+      dropoffLat: '9.0650',
+      dropoffLng: '7.4914',
+      desiredTime: '08:00',
+      shift: 'morning',
+    });
+    if (date) qs.set('date', date);
+    return `/api/commutes/match?${qs.toString()}`;
+  };
+
+  it('filters a weekday-only commute out of a non-matching date', async () => {
+    await seedUser({ uid: 'rider', verificationStatus: 'verified' });
+    const commuteId = await seedCommute({
+      authorUid: 'driver-route',
+      recurring: true,
+      daysOfWeek: ['monday', 'wednesday'],
+    });
+
+    const token = makeToken('rider');
+    const friday = await request(app)
+      .get(baseQuery('2026-12-11'))
+      .set('Authorization', `Bearer ${token}`);
+    expect(friday.status).toBe(200);
+    expect(friday.body.matches.map((m: { commute: { id: string } }) => m.commute.id)).not.toContain(commuteId);
+
+    const monday = await request(app)
+      .get(baseQuery('2026-12-07'))
+      .set('Authorization', `Bearer ${token}`);
+    expect(monday.status).toBe(200);
+    expect(monday.body.matches.map((m: { commute: { id: string } }) => m.commute.id)).toContain(commuteId);
+  });
+
+  it('rejects a malformed date', async () => {
+    await seedUser({ uid: 'rider', verificationStatus: 'verified' });
+    const res = await request(app)
+      .get(baseQuery('2026-13-45'))
+      .set('Authorization', `Bearer ${makeToken('rider')}`);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/YYYY-MM-DD/);
+  });
+});

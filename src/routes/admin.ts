@@ -156,7 +156,9 @@ router.get('/verifications/pending', async (_req: AuthenticatedRequest, res: Res
         email: u.email,
         mobileNumber: u.mobilenumber || u.mobileNumber,
         verificationStatus: u.verificationstatus || u.verificationStatus,
-        idCardUrl: u.idcardurl || u.idCardUrl,
+        // Never hand out a path to an ID document. Admins read it through
+        // GET /api/verification/id-card/:uid, which re-checks the admin role.
+        hasIdCard: Boolean(u.idcardurl || u.idCardUrl),
         idCardVerified: Boolean(u.idcardverified ?? u.idCardVerified),
         photoURL: u.photourl || u.photoURL,
         photoVerified: Boolean(u.photoverified ?? u.photoVerified),
